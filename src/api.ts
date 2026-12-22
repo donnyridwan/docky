@@ -62,6 +62,8 @@ export interface ClipView {
   id: number;
   preview: string;
   chars: number;
+  /** Lebar dan tinggi, kalau yang disalin gambar. */
+  image: [number, number] | null;
   copied_at: number;
   source: string | null;
   pinned: boolean;
@@ -230,6 +232,7 @@ export const api = {
   clipboardReady: () => call<void>("clipboard_ready"),
   hideClipboard: () => call<void>("hide_clipboard"),
   clipboardSearch: (query: string) => call<ClipView[]>("clipboard_search", { query }),
+  clipboardThumbnail: (id: number) => call<string | null>("clipboard_thumbnail", { id }),
   clipboardUse: (id: number) => call<void>("clipboard_use", { id }),
   clipboardTogglePin: (id: number) => call<void>("clipboard_toggle_pin", { id }),
   clipboardRemove: (id: number) => call<void>("clipboard_remove", { id }),
@@ -338,10 +341,15 @@ let demoClips: ClipView[] = (
   id: i + 1,
   preview,
   chars: preview.length,
+  image: null,
   copied_at: minutesAgo(ago),
   source,
   pinned,
 }));
+demoClips.splice(2, 0, { id: 99, preview: "", chars: 0, image: [1440, 600], copied_at: minutesAgo(3), source: "CleanShot X", pinned: false });
+const demoImage = `data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="403" height="168"><rect width="403" height="168" fill="#dbe5f5"/><rect x="40" y="36" width="323" height="96" rx="12" fill="#fff"/><circle cx="84" cy="84" r="22" fill="#0088ff"/></svg>',
+)}`;
 
 let demoCanUndo = false;
 // `?update=1` menampilkan keadaan "update siap" untuk pratinjau.
@@ -450,9 +458,11 @@ async function mock(cmd: string, args: Record<string, unknown> = {}): Promise<un
     case "clipboard_search": {
       const words = String(args.query).toLowerCase().split(/\s+/).filter(Boolean);
       return demoClips
-        .filter((c) => words.every((w) => `${c.preview} ${c.source}`.toLowerCase().includes(w)))
+        .filter((c) => words.every((w) => `${c.image ? `gambar ${c.image.join("x")}` : c.preview} ${c.source}`.toLowerCase().includes(w)))
         .sort((a, b) => Number(b.pinned) - Number(a.pinned));
     }
+    case "clipboard_thumbnail":
+      return demoImage;
     case "clipboard_toggle_pin":
       demoClips = demoClips.map((c) => (c.id === args.id ? { ...c, pinned: !c.pinned } : c));
       return mockEmit("clipboard-changed", null);

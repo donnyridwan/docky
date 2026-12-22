@@ -7,17 +7,19 @@
 //! | dockbackup.plist   | Cadangan dock asli, ditulis sekali              |
 //! | lastsnapshot.json  | Potret kondisi sebelum preset terakhir          |
 //! | clipboard.json     | Riwayat clipboard yang disimpan                 |
+//! | clipboard-images/  | Gambar di riwayat itu, satu file per gambar     |
 //!
 //! Setiap penulisan memakai file sementara yang lalu menggantikan file lama.
 
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::clipboard::Clip;
+use crate::clipboard::{Clip, MAX_IMAGE_BYTES};
 use crate::model::{Preset, PresetApp, PresetMode, RunningApp, Settings};
 
 pub const PRESETS_FILE: &str = "presets.json";
@@ -26,6 +28,7 @@ pub const SETTINGS_FILE: &str = "settings.json";
 pub const DOCK_BACKUP_FILE: &str = "dockbackup.plist";
 pub const SNAPSHOT_FILE: &str = "lastsnapshot.json";
 pub const CLIPBOARD_FILE: &str = "clipboard.json";
+pub const CLIPBOARD_IMAGES_DIR: &str = "clipboard-images";
 
 /// Versi format presets.json yang ditulis versi ini.
 pub const PRESETS_FORMAT_VERSION: u32 = 1;
@@ -303,18 +306,68 @@ impl Storage {
 
     // ---- clipboard.json ------------------------------------------------
 
-    /// Baca riwayat clipboard. File rusak atau tidak ada → riwayat kosong.
+    /// Baca riwayat clipboard. File rusak atau tidak ada → riwayat kosong; gambar
+    /// yang filenya hilang dilewati.
     pub fn load_clips(&self) -> Result<Vec<Clip>, StoreError> {
-        Ok(self
+        let mut clips = self
             .read_optional(CLIPBOARD_FILE)?
             .and_then(|b| serde_json::from_slice::<ClipboardFile>(&b).ok())
             .filter(|f| f.version == CLIPBOARD_FORMAT_VERSION)
             .map(|f| f.clips)
-            .unwrap_or_default())
+            .unwrap_or_default();
+        clips.retain_mut(|c| {
+            let Some(image) = &mut c.image else { return true };
+            // Nama file dari JSON tidak boleh menunjuk ke luar folder gambar.
+            if Path::new(&image.file).file_name() != Some(image.file.as_ref()) {
+                return false;
+            }
+            match fs::read(self.path(CLIPBOARD_IMAGES_DIR).join(&image.file)) {
+                Ok(png) if png.len() <= MAX_IMAGE_BYTES => {
+                    image.png = Arc::new(png);
+                    true
+                }
+                _ => false,
+            }
+        });
+        Ok(clips)
     }
 
-    /// Simpan riwayat clipboard. Kalau tidak ada yang disimpan, filenya dihapus.
+    /// Simpan riwayat clipboard. Yang tidak ada di `clips` dihapus dari disk,
+    /// termasuk file gambarnya.
     pub fn save_clips(&self, clips: Vec<Clip>) -> Result<(), StoreError> {
+        // Gambar dulu, supaya clipboard.json tidak pernah menyebut file yang belum ada.
+        let dir = self.path(CLIPBOARD_IMAGES_DIR);
+        let images: Vec<_> = clips.iter().filter_map(|c| c.image.as_ref()).collect();
+        for image in &images {
+            let path = dir.join(&image.file);
+            if !path.exists() {
+                write_atomic_private(&path, &image.png)?;
+            }
+        }
+        let keep: Vec<String> = images.iter().map(|i| i.file.clone()).collect();
+        self.write_clip_list(clips)?;
+        self.remove_other_images(&dir, &keep)
+    }
+
+    fn remove_other_images(&self, dir: &Path, keep: &[String]) -> Result<(), StoreError> {
+        let entries = match fs::read_dir(dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(io_err(dir, e)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| io_err(dir, e))?;
+            if !keep.iter().any(|k| entry.file_name() == k.as_str()) {
+                fs::remove_file(entry.path()).map_err(|e| io_err(&entry.path(), e))?;
+            }
+        }
+        if keep.is_empty() {
+            fs::remove_dir(dir).map_err(|e| io_err(dir, e))?;
+        }
+        Ok(())
+    }
+
+    fn write_clip_list(&self, clips: Vec<Clip>) -> Result<(), StoreError> {
         if clips.is_empty() {
             return self.remove_optional(CLIPBOARD_FILE);
         }
@@ -442,7 +495,51 @@ mod tests {
     }
 
     fn clip(text: &str) -> Clip {
-        Clip { id: 1, text: text.into(), copied_at: 5, source: Some("Figma".into()), pinned: true }
+        Clip { id: 1, text: text.into(), image: None, copied_at: 5, source: Some("Figma".into()), pinned: true }
+    }
+
+    fn image_clip(id: u64, file: &str) -> Clip {
+        let png = Arc::new(vec![id as u8; 10]);
+        let image = Some(crate::clipboard::ClipImage { file: file.into(), width: 2, height: 3, png });
+        Clip { id, image, ..clip("") }
+    }
+
+    #[test]
+    fn images_are_stored_as_files_and_removed_with_their_clip() {
+        let (_d, s) = storage();
+        let (a, b) = (image_clip(1, "5-1.png"), image_clip(2, "5-2.png"));
+        s.save_clips(vec![a.clone(), clip("halo"), b.clone()]).unwrap();
+        assert_eq!(s.load_clips().unwrap(), vec![a.clone(), clip("halo"), b]);
+        let json = fs::read_to_string(s.path(CLIPBOARD_FILE)).unwrap();
+        assert!(!json.contains("\"png\""), "isi gambar tidak masuk ke clipboard.json");
+
+        s.save_clips(vec![a.clone()]).unwrap();
+        let dir = s.path(CLIPBOARD_IMAGES_DIR);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_file(dir.join("5-1.png")).unwrap();
+        assert!(s.load_clips().unwrap().is_empty(), "gambar yang filenya hilang dilewati");
+
+        s.save_clips(vec![a]).unwrap();
+        s.save_clips(Vec::new()).unwrap();
+        assert!(!dir.exists() && !s.path(CLIPBOARD_FILE).exists());
+    }
+
+    #[test]
+    fn image_file_names_cannot_leave_their_folder() {
+        let (_d, s) = storage();
+        fs::create_dir_all(s.path(CLIPBOARD_IMAGES_DIR)).unwrap();
+        fs::write(s.path("luar.png"), b"x").unwrap();
+        let json = r#"{"version":1,"clips":[{"id":1,"image":{"file":"../luar.png","width":1,"height":1},"copied_at":1}]}"#;
+        fs::write(s.path(CLIPBOARD_FILE), json).unwrap();
+        assert!(s.load_clips().unwrap().is_empty());
+    }
+
+    #[test]
+    fn history_from_0_1_14_still_loads() {
+        let (_d, s) = storage();
+        fs::create_dir_all(s.dir()).unwrap();
+        fs::write(s.path(CLIPBOARD_FILE), r#"{"version":1,"clips":[{"id":1,"text":"halo","copied_at":5,"source":"Figma","pinned":true}]}"#).unwrap();
+        assert_eq!(s.load_clips().unwrap(), vec![clip("halo")]);
     }
 
     #[test]
@@ -464,6 +561,9 @@ mod tests {
         s.save_clips(vec![clip("halo")]).unwrap();
         let mode = fs::metadata(s.path(CLIPBOARD_FILE)).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+        s.save_clips(vec![image_clip(1, "5-1.png")]).unwrap();
+        let image = s.path(CLIPBOARD_IMAGES_DIR).join("5-1.png");
+        assert_eq!(fs::metadata(image).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     #[test]

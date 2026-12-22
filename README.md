@@ -80,15 +80,17 @@ tccutil reset Accessibility com.gandariastudio.docky
 
 ### Riwayat clipboard
 
-Pengaturan → **Clipboard** menyalakan pencatatan teks yang disalin. Buka riwayat dengan **⇧⌘V** (bisa diganti atau dimatikan; selama aktif, fungsi shortcut itu di app lain tidak jalan), dari menu ⋯, atau dari menu ikon menu bar. Ketik untuk mencari, pilih dengan panah, tekan Return: teksnya tersalin dan fokus kembali ke app sebelumnya, tinggal tempel dengan ⌘V. Salinan bisa disematkan supaya tidak ikut terhapus.
+Pengaturan → **Clipboard** menyalakan pencatatan teks dan gambar yang disalin, termasuk tangkapan layar yang disalin ke clipboard. Buka riwayat dengan **⇧⌘V** (bisa diganti atau dimatikan; selama aktif, fungsi shortcut itu di app lain tidak jalan), dari menu ⋯, atau dari menu ikon menu bar. Ketik untuk mencari, pilih dengan panah, tekan Return: isinya tersalin dan fokus kembali ke app sebelumnya, tinggal tempel dengan ⌘V. Salinan bisa disematkan supaya tidak ikut terhapus.
 
 - Fitur ini mati sampai dinyalakan. Selama mati, clipboard tidak dibaca sama sekali.
 - Isi yang ditandai rahasia, sementara, atau buatan app ([nspasteboard.org](https://nspasteboard.org)) dilewati tanpa dibaca. Pengelola kata sandi umum juga diabaikan sejak awal; daftarnya bisa diubah. macOS tidak memberi tahu app mana yang menyalin, jadi Docky memakai app yang sedang atau baru saja di depan. Kata sandi yang disalin dari app yang tidak memberi tanda dan tidak ada di daftar itu tetap tercatat.
 - Riwayat hanya ada di memori dan hilang saat Docky ditutup, kecuali yang disematkan atau kalau **Simpan setelah Docky ditutup** dinyalakan. File-nya hanya bisa dibaca akunmu, tapi tidak dienkripsi.
-- Maksimal 100 salinan (bisa diganti 50 sampai 500), masing-masing sampai 200 KB. Gambar, file, dan format teks tidak dicatat.
+- Maksimal 100 salinan (bisa diganti 50 sampai 500). Teks sampai 200 KB. Format teks seperti tebal dan warna tidak ikut.
+- Gambar disimpan sebagai PNG dengan ukuran asli, sampai 20 MB atau 64 juta piksel per gambar, dan total 100 MB; kalau lewat, gambar paling lama yang tidak disematkan dibuang. Selama tidak disimpan ke disk, gambar ini memakai memori sebesar itu. GIF jadi gambar diam.
+- Kalau yang disalin membawa teks dan gambar sekaligus (misalnya sel spreadsheet), yang dicatat teksnya, kecuali teksnya hanya alamat gambar itu. File yang disalin dari Finder tercatat namanya saja.
 - macOS 15.4 atau lebih baru bisa meminta izin membaca clipboard. Atur Docky ke pilihan yang selalu mengizinkan di Privacy & Security → **Paste from Other Apps**; kalau macOS masih bertanya setiap kali, Docky berhenti mencatat supaya dialognya tidak muncul terus.
 
-Di luar lingkup versi pertama: tab browser, desktop lain (Spaces), monitor kedua, posisi jendela, shortcut keyboard per preset, jadwal otomatis, Focus mode / Shortcuts, URL atau profil browser per preset, arah scroll per perangkat, gambar di riwayat clipboard, dan menempel otomatis.
+Di luar lingkup versi pertama: tab browser, desktop lain (Spaces), monitor kedua, posisi jendela, shortcut keyboard per preset, jadwal otomatis, Focus mode / Shortcuts, URL atau profil browser per preset, arah scroll per perangkat, file di riwayat clipboard, dan menempel otomatis.
 
 ## Pasang (beta)
 
@@ -122,6 +124,7 @@ Semua data ada di `~/Library/Application Support/Docky/`:
 | `dockbackup.plist` | Cadangan dock asli | Sekali, saat Docky pertama dipakai; tidak pernah ditimpa |
 | `lastsnapshot.json` | Potret kondisi sebelum preset terakhir | Setiap kali preset dijalankan |
 | `clipboard.json` | Salinan yang disematkan, atau seluruh riwayat kalau diminta disimpan | Saat riwayat berubah; dihapus kalau kosong |
+| `clipboard-images/` | Gambar dari `clipboard.json`, satu file PNG per gambar | Sama dengan `clipboard.json` |
 
 App di preset dicatat dengan bundle ID (contoh `com.figma.Desktop`), bukan lokasi file, karena bundle ID tetap sama walaupun app dipindah atau di-update. Setiap penulisan memakai file sementara yang lalu menggantikan file lama, supaya file tidak rusak kalau Mac mati di tengah proses.
 
@@ -232,6 +235,7 @@ Lakukan di akun pengguna macOS terpisah supaya dock kerja tetap aman, di macOS 1
 - [ ] Mencabut izin scroll saat fiturnya aktif: mouse dan keyboard tetap bisa dipakai
 - [ ] Memberi izin scroll di macOS 27.3+ lewat tombol + dan Override System Protections
 - [ ] Riwayat clipboard: shortcut, cari, Return, lalu ⌘V masuk ke app sebelumnya; juga di atas app layar penuh
+- [ ] Tangkapan layar ke clipboard (⌃⇧⌘4) dan Salin Gambar dari Safari dan Chrome: muncul di riwayat dan bisa ditempel lagi di Figma dan Slack
 - [ ] Menyalin kata sandi dari pengelola kata sandi: tidak muncul di riwayat
 - [ ] Izin "Paste from Other Apps" ditolak: tidak ada dialog berulang, Pengaturan menampilkan caranya
 

@@ -77,6 +77,21 @@ body,
   vertical-align: -1px;
 }
 
+.clip-image {
+  display: block;
+  border-radius: 6px;
+  overflow: hidden;
+  /* Terlihat di balik gambar transparan, dan selama gambarnya dimuat. */
+  background: rgba(118, 118, 128, 0.14);
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.18);
+}
+
+.clip-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
 .clip-meta {
   font-size: 11px;
   color: var(--text-muted);

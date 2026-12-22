@@ -14,6 +14,40 @@ function ago(seconds: number, now = Date.now() / 1000): string {
 
 const HEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 
+/** Gambar kecil per salinan. Isinya tidak pernah berubah, jadi cukup diminta sekali. */
+const thumbnails = new Map<number, Promise<string | null>>();
+
+function Thumbnail({ id, size: [width, height] }: { id: number; size: [number, number] }) {
+  const [src, setSrc] = useState<string | null>(null);
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    let cancelled = false;
+    // Hanya yang terlihat atau hampir terlihat, karena membuka gambar besar itu berat.
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry.isIntersecting) return;
+        observer.disconnect();
+        let wanted = thumbnails.get(id);
+        if (!wanted) {
+          wanted = api.clipboardThumbnail(id).catch(() => null);
+          thumbnails.set(id, wanted);
+        }
+        wanted.then((s) => !cancelled && setSrc(s));
+      },
+      { rootMargin: "200px" },
+    );
+    if (ref.current) observer.observe(ref.current);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [id]);
+  // Ukuran dipesan dari awal supaya daftar tidak bergeser saat gambarnya datang.
+  const scale = Math.min(320 / width, 84 / height, 1);
+  const style = { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+  return <span className="clip-image" ref={ref} style={style}>{src && <img src={src} alt="" />}</span>;
+}
+
 /** Jendela riwayat clipboard: cari, pilih dengan panah dan Return, lalu tempel dengan ⌘V. */
 export function ClipboardWindow() {
   const [query, setQuery] = useState("");
@@ -30,6 +64,11 @@ export function ClipboardWindow() {
 
   const load = useCallback(async (q: string) => {
     const clips = await api.clipboardSearch(q);
+    if (!q) {
+      // Daftar lengkap: lupakan gambar kecil dari salinan yang sudah tidak ada.
+      const ids = new Set(clips.map((c) => c.id));
+      for (const id of thumbnails.keys()) if (!ids.has(id)) thumbnails.delete(id);
+    }
     // Jawaban untuk ketikan sebelumnya diabaikan.
     if (queryRef.current === q) setFound({ query: q, clips });
     return clips;
@@ -132,12 +171,16 @@ export function ClipboardWindow() {
         {list.map((c, i) => (
           <li key={c.id} className={i === at ? "hl" : ""} onMouseMove={(e) => onPointer(e, i)}>
             <button className="clip-main" onClick={() => use(c)}>
-              <span className="clip-text">
-                {HEX.test(c.preview.trim()) && <i className="clip-color" style={{ background: c.preview.trim() }} />}
-                {c.preview}
-              </span>
+              {c.image ? (
+                <Thumbnail id={c.id} size={c.image} />
+              ) : (
+                <span className="clip-text">
+                  {HEX.test(c.preview.trim()) && <i className="clip-color" style={{ background: c.preview.trim() }} />}
+                  {c.preview}
+                </span>
+              )}
               <span className="clip-meta">
-                {[c.source, ago(c.copied_at), c.chars > 300 ? `${c.chars.toLocaleString("id-ID")} karakter` : null]
+                {[c.image && `Gambar ${c.image[0]} × ${c.image[1]}`, c.source, ago(c.copied_at), c.chars > 300 ? `${c.chars.toLocaleString("id-ID")} karakter` : null]
                   .filter(Boolean)
                   .join(" · ")}
               </span>
@@ -158,7 +201,7 @@ export function ClipboardWindow() {
         ))}
         {found && list.length === 0 && (
           <li className="clip-empty">
-            {found.query.trim() ? "Tidak ada yang cocok." : "Belum ada riwayat. Teks yang kamu salin mulai sekarang muncul di sini."}
+            {found.query.trim() ? "Tidak ada yang cocok." : "Belum ada riwayat. Teks dan gambar yang kamu salin mulai sekarang muncul di sini."}
           </li>
         )}
       </ul>

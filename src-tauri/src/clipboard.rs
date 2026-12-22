@@ -7,13 +7,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, Thread};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use docky_core::clipboard::{may_record, ClipHistory, ClipView, ClipboardAccess, ClipboardSettings};
+use base64::Engine as _;
+use docky_core::clipboard::{may_record, prefers_image, ClipHistory, ClipView, ClipboardAccess, ClipboardSettings};
 use docky_core::Storage;
 use tauri::menu::MenuItem;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, Wry};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
-use crate::platform::{FrontApp, SystemPasteboard};
+use crate::platform::{thumbnail_png, FrontApp, SystemPasteboard};
 use crate::{position_panel, CmdError, CmdResult};
 
 pub const WINDOW: &str = "clipboard";
@@ -39,6 +40,8 @@ struct Inner {
     /// Satu pembaca/penulis clipboard dalam satu waktu.
     pasteboard: Mutex<()>,
     shortcut_failed: AtomicBool,
+    /// Satu gambar dibuka dalam satu waktu: tangkapan layar 5K memakan sekitar 60 MB saat dibuka.
+    thumbnail: Mutex<()>,
     /// Satu penulisan ke disk dalam satu waktu.
     disk: Mutex<()>,
     /// App lain yang terakhir terlihat di depan.
@@ -68,6 +71,7 @@ impl ClipboardService {
             access: Mutex::new(ClipboardAccess::NotAsked),
             pasteboard: Mutex::new(()),
             shortcut_failed: AtomicBool::new(false),
+            thumbnail: Mutex::new(()),
             disk: Mutex::new(()),
             last_front: Mutex::new(None),
             previous: Mutex::new(None),
@@ -219,8 +223,9 @@ fn record_new(
         return false;
     }
     let text = pasteboard.text();
+    let image = if prefers_image(text.as_deref()) { pasteboard.image_png() } else { None };
     if pasteboard.change_count() != count {
-        // Berganti saat dibaca: teks ini bisa jadi bukan milik tipe yang tadi dicek.
+        // Berganti saat dibaca: isi ini bisa jadi bukan milik tipe yang tadi dicek.
         *seen = before;
         return false;
     }
@@ -228,9 +233,13 @@ fn record_new(
     if !may_record(&pasteboard.types(), &sources, settings) {
         return false;
     }
-    let Some(text) = text else { return false };
     let name = candidates.into_iter().flatten().next().and_then(|s| s.name());
-    inner.history.lock().unwrap().record(text, name, now(), settings.max_items)
+    let mut history = inner.history.lock().unwrap();
+    match (image, text) {
+        (Some(png), _) => history.record_image(png, name, now(), settings.max_items),
+        (None, Some(text)) => history.record(text, name, now(), settings.max_items),
+        (None, None) => false,
+    }
 }
 
 // ---- Jendela riwayat ----------------------------------------------------
@@ -329,18 +338,32 @@ pub fn clipboard_search(state: tauri::State<'_, ClipboardService>, query: String
     state.inner.history.lock().unwrap().search(&query)
 }
 
-/// Salin lagi teks dari riwayat, tutup jendela, dan kembali ke app sebelumnya.
+/// Gambar kecil untuk satu baris riwayat, sebagai data URL. Dua kali ukuran
+/// tampilnya supaya tajam di layar Retina.
+#[tauri::command(async)]
+pub fn clipboard_thumbnail(state: tauri::State<'_, ClipboardService>, id: u64) -> Option<String> {
+    let png = state.inner.history.lock().unwrap().get(id)?.image.as_ref()?.png.clone();
+    let _turn = state.inner.thumbnail.lock().unwrap();
+    let small = thumbnail_png(&png, 640, 168)?;
+    Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(small)))
+}
+
+/// Salin lagi teks atau gambar dari riwayat, tutup jendela, dan kembali ke app sebelumnya.
 #[tauri::command(async)]
 pub fn clipboard_use(app: AppHandle, state: tauri::State<'_, ClipboardService>, id: u64) -> CmdResult<()> {
     let inner = &state.inner;
-    let text = inner.history.lock().unwrap().get(id).map(|c| c.text.clone());
-    let text = text.ok_or_else(|| CmdError("Salinan ini sudah tidak ada di riwayat.".into()))?;
+    let clip = inner.history.lock().unwrap().get(id).cloned();
+    let clip = clip.ok_or_else(|| CmdError("Salinan ini sudah tidak ada di riwayat.".into()))?;
     let written = {
         let _guard = inner.pasteboard.lock().unwrap();
-        SystemPasteboard::general().write_text(&text)
+        let pasteboard = SystemPasteboard::general();
+        match &clip.image {
+            Some(image) => pasteboard.write_image(&image.png),
+            None => pasteboard.write_text(&clip.text),
+        }
     };
     if !written {
-        return Err(CmdError("Teks tidak bisa disalin ke clipboard.".into()));
+        return Err(CmdError("Isinya tidak bisa disalin ke clipboard.".into()));
     }
     inner.history.lock().unwrap().touch(id, now());
     inner.save();

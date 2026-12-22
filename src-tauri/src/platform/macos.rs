@@ -11,9 +11,9 @@ use objc2::rc::autoreleasepool;
 use objc2::AllocAnyThread;
 use objc2_app_kit::{
     NSApplicationActivationPolicy, NSBitmapImageFileType, NSBitmapImageRep, NSCompositingOperation,
-    NSDeviceRGBColorSpace, NSGraphicsContext, NSRunningApplication, NSWorkspace,
+    NSDeviceRGBColorSpace, NSGraphicsContext, NSImage, NSRunningApplication, NSWorkspace,
 };
-use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSData, NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
 const DOCK_BUNDLE_ID: &str = "com.apple.dock";
 
@@ -164,12 +164,29 @@ impl DockManager for MacDock {
 /// Ikon app sebagai PNG berukuran `px` × `px`.
 pub fn icon_png(path: &str, px: isize) -> Option<Vec<u8>> {
     autoreleasepool(|_| unsafe {
-        let image = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path));
+        draw_png(&NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path)), px, px)
+    })
+}
+
+/// Gambar diperkecil sampai muat di `max_w` × `max_h` piksel, tanpa mengubah
+/// perbandingannya. Gambar yang sudah kecil tidak diperbesar.
+pub fn thumbnail_png(png: &[u8], max_w: isize, max_h: isize) -> Option<Vec<u8>> {
+    autoreleasepool(|_| {
+        let (w, h) = docky_core::clipboard::png_size(png)?;
+        let (w, h) = (w as f64, h as f64);
+        let scale = (max_w as f64 / w).min(max_h as f64 / h).min(1.0);
+        let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png))?;
+        draw_png(&image, (w * scale).round().max(1.0) as isize, (h * scale).round().max(1.0) as isize)
+    })
+}
+
+fn draw_png(image: &NSImage, width: isize, height: isize) -> Option<Vec<u8>> {
+    unsafe {
         let rep = NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
             NSBitmapImageRep::alloc(),
             std::ptr::null_mut(),
-            px,
-            px,
+            width,
+            height,
             8,
             4,
             true,
@@ -181,9 +198,8 @@ pub fn icon_png(path: &str, px: isize) -> Option<Vec<u8>> {
         let ctx = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
         NSGraphicsContext::saveGraphicsState_class();
         NSGraphicsContext::setCurrentContext(Some(&ctx));
-        let size = NSSize::new(px as f64, px as f64);
         image.drawInRect_fromRect_operation_fraction(
-            NSRect::new(NSPoint::new(0.0, 0.0), size),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width as f64, height as f64)),
             NSRect::ZERO,
             NSCompositingOperation::Copy,
             1.0,
@@ -192,5 +208,5 @@ pub fn icon_png(path: &str, px: isize) -> Option<Vec<u8>> {
         NSGraphicsContext::restoreGraphicsState_class();
         let data = rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())?;
         Some(data.to_vec())
-    })
+    }
 }

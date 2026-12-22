@@ -713,6 +713,7 @@ pub fn run() {
             clipboard::clipboard_ready,
             clipboard::hide_clipboard,
             clipboard::clipboard_search,
+            clipboard::clipboard_thumbnail,
             clipboard::clipboard_use,
             clipboard::clipboard_toggle_pin,
             clipboard::clipboard_remove,

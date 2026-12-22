@@ -190,7 +190,7 @@ export function ClipboardPane({
         <h1 className="bar-title">Clipboard</h1>
       </div>
       <div className="content-body" key="clipboard">
-        <p className="lead">Simpan teks yang kamu salin, lalu cari dan pakai lagi. Riwayat tidak pernah dikirim ke internet.</p>
+        <p className="lead">Simpan teks dan gambar yang kamu salin, lalu cari dan pakai lagi. Riwayat tidak pernah dikirim ke internet.</p>
 
         <section className="section">
           <div className="group">
@@ -248,7 +248,7 @@ export function ClipboardPane({
             <div className={`row tall${c.enabled ? "" : " dimmed"}`}>
               <div className="row-text">
                 <span className="row-title">Jumlah maksimal</span>
-                <span className="row-desc">Yang paling lama dihapus otomatis. Yang disematkan tidak ikut dihitung.</span>
+                <span className="row-desc">Yang paling lama dihapus otomatis. Yang disematkan tidak ikut dihitung. Semua gambar dibatasi total 100 MB.</span>
               </div>
               <select
                 className="select"

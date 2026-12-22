@@ -1,10 +1,13 @@
 //! Clipboard macOS (NSPasteboard) dan app yang sedang di depan.
 
-use docky_core::clipboard::{ClipboardAccess, DOCKY_TYPE};
+use docky_core::clipboard::{image_fits, ClipboardAccess, DOCKY_TYPE, MAX_IMAGE_BYTES};
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::sel;
-use objc2_app_kit::{NSApplicationActivationOptions, NSPasteboard, NSPasteboardTypeString, NSRunningApplication, NSWorkspace};
-use objc2_foundation::{NSObjectProtocol, NSString};
+use objc2_app_kit::{
+    NSApplicationActivationOptions, NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardTypePNG,
+    NSPasteboardTypeString, NSRunningApplication, NSWorkspace,
+};
+use objc2_foundation::{NSData, NSDictionary, NSObjectProtocol, NSString};
 
 use super::macos::run_open;
 
@@ -16,6 +19,11 @@ pub fn open_clipboard_permission() {
         eprintln!("Docky: Pengaturan macOS tidak bisa dibuka: {e}");
     }
 }
+
+/// Format gambar selain PNG yang dipakai app saat menyalin.
+const OTHER_IMAGE_TYPES: &[&str] = &["public.tiff", "public.jpeg"];
+/// TIFF di clipboard biasanya tidak dikompresi, jadi batasnya lebih longgar dari hasil PNG-nya.
+const MAX_SOURCE_BYTES: usize = 300_000_000;
 
 pub struct SystemPasteboard(Retained<NSPasteboard>);
 
@@ -46,6 +54,35 @@ impl SystemPasteboard {
 
     pub fn text(&self) -> Option<String> {
         autoreleasepool(|_| self.0.stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string()))
+    }
+
+    /// Gambar di clipboard sebagai PNG. Format lain (TIFF, JPEG) diubah ke PNG.
+    pub fn image_png(&self) -> Option<Vec<u8>> {
+        autoreleasepool(|_| {
+            if let Some(png) = self.0.dataForType(unsafe { NSPasteboardTypePNG }) {
+                return (png.len() <= MAX_IMAGE_BYTES).then(|| png.to_vec());
+            }
+            let data = OTHER_IMAGE_TYPES.iter().find_map(|t| self.0.dataForType(&NSString::from_str(t)))?;
+            if data.len() > MAX_SOURCE_BYTES {
+                return None;
+            }
+            let rep = NSBitmapImageRep::imageRepWithData(&data)?;
+            if !image_fits(rep.pixelsWide().max(0) as u64, rep.pixelsHigh().max(0) as u64) {
+                return None;
+            }
+            let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }?;
+            (png.len() <= MAX_IMAGE_BYTES).then(|| png.to_vec())
+        })
+    }
+
+    /// Tulis gambar dari riwayat, dengan penanda yang sama seperti `write_text`.
+    pub fn write_image(&self, png: &[u8]) -> bool {
+        autoreleasepool(|_| {
+            self.0.clearContents();
+            let ok = self.0.setData_forType(Some(&NSData::with_bytes(png)), unsafe { NSPasteboardTypePNG });
+            self.0.setString_forType(&NSString::from_str(""), &NSString::from_str(DOCKY_TYPE));
+            ok
+        })
     }
 
     /// Tulis teks dari riwayat, dengan penanda supaya tidak dicatat sebagai salinan baru.
@@ -100,7 +137,7 @@ impl FrontApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use docky_core::clipboard::{may_record, ClipboardSettings};
+    use docky_core::clipboard::{may_record, png_size, ClipboardSettings};
 
     fn temporary() -> SystemPasteboard {
         SystemPasteboard(NSPasteboard::pasteboardWithUniqueName())
@@ -132,6 +169,38 @@ mod tests {
         p.0.setString_forType(&NSString::from_str(""), &NSString::from_str("org.nspasteboard.ConcealedType"));
         assert!(!may_record(&p.types(), &[], &on));
         release(p);
+    }
+
+    const ICON: &[u8] = include_bytes!("../../icons/128x128.png");
+
+    #[test]
+    fn image_round_trip_keeps_the_png_and_marker() {
+        let p = temporary();
+        assert_eq!(p.image_png(), None);
+        assert!(p.write_image(ICON));
+        assert_eq!(p.image_png().as_deref(), Some(ICON));
+        let on = ClipboardSettings { enabled: true, ..Default::default() };
+        assert!(!may_record(&p.types(), &[], &on), "tulisan Docky sendiri tidak dicatat lagi");
+        release(p);
+    }
+
+    #[test]
+    fn tiff_from_other_apps_becomes_png() {
+        let p = temporary();
+        let rep = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(ICON)).unwrap();
+        let tiff = rep.TIFFRepresentation().unwrap();
+        p.0.clearContents();
+        p.0.setData_forType(Some(&tiff), &NSString::from_str("public.tiff"));
+        assert_eq!(png_size(&p.image_png().unwrap()), Some((128, 128)));
+        release(p);
+    }
+
+    #[test]
+    fn thumbnail_fits_and_keeps_proportions() {
+        let small = crate::platform::thumbnail_png(ICON, 200, 32).unwrap();
+        assert_eq!(png_size(&small), Some((32, 32)));
+        let same = crate::platform::thumbnail_png(ICON, 1000, 1000).unwrap();
+        assert_eq!(png_size(&same), Some((128, 128)));
     }
 
     #[test]

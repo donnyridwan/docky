@@ -8,7 +8,7 @@ mod pasteboard;
 #[cfg(target_os = "macos")]
 mod scroll;
 #[cfg(target_os = "macos")]
-pub use macos::{icon_png, MacApps as SystemApps, MacDock as SystemDock};
+pub use macos::{icon_png, thumbnail_png, MacApps as SystemApps, MacDock as SystemDock};
 #[cfg(target_os = "macos")]
 pub use pasteboard::{open_clipboard_permission, FrontApp, SystemPasteboard};
 #[cfg(target_os = "macos")]
@@ -58,6 +58,10 @@ mod unsupported {
     }
 
     pub fn icon_png(_: &str, _: isize) -> Option<Vec<u8>> {
+        None
+    }
+
+    pub fn thumbnail_png(_: &[u8], _: isize, _: isize) -> Option<Vec<u8>> {
         None
     }
 
@@ -114,6 +118,12 @@ mod unsupported {
             None
         }
         pub fn write_text(&self, _: &str) -> bool {
+            false
+        }
+        pub fn image_png(&self) -> Option<Vec<u8>> {
+            None
+        }
+        pub fn write_image(&self, _: &[u8]) -> bool {
             false
         }
     }

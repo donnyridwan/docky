@@ -1,6 +1,8 @@
 //! Riwayat clipboard: apa yang boleh dicatat, urutannya, pencarian, dan apa
 //! yang ditulis ke disk. Membaca clipboard sungguhan ada di `src-tauri`.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 /// Tipe data yang menandai isi clipboard yang tidak boleh masuk riwayat:
@@ -35,6 +37,15 @@ pub const SHORTCUTS: &[&str] = &["Shift+Command+V", "Control+Command+V", "Contro
 /// Teks lebih besar dari ini dilewati, supaya riwayat tetap ringan.
 pub const MAX_TEXT_BYTES: usize = 200_000;
 const PREVIEW_CHARS: usize = 300;
+
+/// Gambar (sebagai PNG) lebih besar dari ini dilewati.
+pub const MAX_IMAGE_BYTES: usize = 20_000_000;
+/// Gambar dengan piksel lebih banyak dari ini dilewati, karena membukanya memakan
+/// memori 4 byte per piksel. Cukup untuk tangkapan layar beberapa monitor 5K.
+pub const MAX_IMAGE_PIXELS: u64 = 64_000_000;
+/// Total semua gambar di riwayat. Kalau lewat, gambar paling lama yang tidak
+/// disematkan dibuang.
+pub const MAX_IMAGES_TOTAL_BYTES: usize = 100_000_000;
 
 /// Pengaturan clipboard di settings.json. Mati sampai pengguna menyalakannya.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,10 +122,47 @@ pub fn may_record(types: &[String], sources: &[String], settings: &ClipboardSett
         && !sources.iter().any(|s| settings.ignored_apps.contains(s))
 }
 
+/// Lebar dan tinggi dari kepala file PNG, tanpa membuka gambarnya.
+pub fn png_size(png: &[u8]) -> Option<(u32, u32)> {
+    if !png.starts_with(b"\x89PNG\r\n\x1a\n") || png.get(12..16)? != b"IHDR" {
+        return None;
+    }
+    let number = |at: usize| Some(u32::from_be_bytes(png.get(at..at + 4)?.try_into().ok()?));
+    Some((number(16)?, number(20)?)).filter(|(w, h)| *w > 0 && *h > 0)
+}
+
+pub fn image_fits(width: u64, height: u64) -> bool {
+    width > 0 && height > 0 && width.saturating_mul(height) <= MAX_IMAGE_PIXELS
+}
+
+/// Clipboard bisa berisi teks dan gambar sekaligus. Yang dicatat gambarnya kalau
+/// tidak ada teks, atau teksnya hanya alamat gambar itu (Salin Gambar di browser).
+/// Sel spreadsheet dan file dari Finder juga membawa gambar, tapi teksnya yang berguna.
+pub fn prefers_image(text: Option<&str>) -> bool {
+    let text = text.unwrap_or_default().trim();
+    let is_address = ["http://", "https://", "file://", "data:"].iter().any(|p| text.starts_with(p));
+    text.is_empty() || (is_address && !text.contains(char::is_whitespace))
+}
+
+/// Gambar di riwayat. Isinya di memori; di disk sebagai file sendiri, bukan di clipboard.json.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipImage {
+    /// Nama file kalau disimpan ke disk.
+    pub file: String,
+    pub width: u32,
+    pub height: u32,
+    #[serde(skip)]
+    pub png: Arc<Vec<u8>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Clip {
     pub id: u64,
+    /// Kosong kalau yang disalin gambar.
+    #[serde(default)]
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<ClipImage>,
     /// Detik sejak epoch.
     pub copied_at: u64,
     /// Nama app yang sedang di depan saat teks disalin.
@@ -130,6 +178,8 @@ pub struct ClipView {
     pub id: u64,
     pub preview: String,
     pub chars: usize,
+    /// Lebar dan tinggi, kalau yang disalin gambar.
+    pub image: Option<(u32, u32)>,
     pub copied_at: u64,
     pub source: Option<String>,
     pub pinned: bool,
@@ -139,11 +189,14 @@ pub struct ClipView {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClipHistory {
     clips: Vec<Clip>,
+    /// Nomor terakhir yang dipakai; tidak dipakai ulang walaupun salinannya sudah dihapus.
+    last_id: u64,
 }
 
 impl ClipHistory {
     pub fn from_clips(clips: Vec<Clip>) -> Self {
-        ClipHistory { clips }
+        let last_id = clips.iter().map(|c| c.id).max().unwrap_or(0);
+        ClipHistory { clips, last_id }
     }
 
     pub fn len(&self) -> usize {
@@ -164,16 +217,46 @@ impl ClipHistory {
         if text.trim().is_empty() || text.len() > MAX_TEXT_BYTES {
             return false;
         }
-        let clip = match self.clips.iter().position(|c| c.text == text) {
+        let same = self.clips.iter().position(|c| c.image.is_none() && c.text == text);
+        self.put_first(same, source, now, max_items, |_| (text, None));
+        true
+    }
+
+    /// Catat gambar yang baru disalin, dengan aturan yang sama seperti teks.
+    pub fn record_image(&mut self, png: Vec<u8>, source: Option<String>, now: u64, max_items: usize) -> bool {
+        let Some((width, height)) = png_size(&png) else { return false };
+        if png.len() > MAX_IMAGE_BYTES || !image_fits(width.into(), height.into()) {
+            return false;
+        }
+        let same = self.clips.iter().position(|c| c.image.as_ref().is_some_and(|i| *i.png == png));
+        self.put_first(same, source, now, max_items, |id| {
+            let file = format!("{now}-{id}.png");
+            (String::new(), Some(ClipImage { file, width, height, png: Arc::new(png) }))
+        });
+        true
+    }
+
+    fn put_first(
+        &mut self,
+        same: Option<usize>,
+        source: Option<String>,
+        now: u64,
+        max_items: usize,
+        content: impl FnOnce(u64) -> (String, Option<ClipImage>),
+    ) {
+        let clip = match same {
             Some(i) => {
                 let old = self.clips.remove(i);
                 Clip { copied_at: now, source: source.or(old.source), ..old }
             }
-            None => Clip { id: self.next_id(), text, copied_at: now, source, pinned: false },
+            None => {
+                self.last_id += 1;
+                let (text, image) = content(self.last_id);
+                Clip { id: self.last_id, text, image, copied_at: now, source, pinned: false }
+            }
         };
         self.clips.insert(0, clip);
         self.trim(max_items);
-        true
     }
 
     /// Dipakai lagi dari riwayat: pindah ke depan.
@@ -201,14 +284,23 @@ impl ClipHistory {
         self.clips.retain(|c| c.pinned);
     }
 
-    /// Buang yang paling lama sampai yang tidak disematkan maksimal `max_items`.
+    /// Buang yang paling lama sampai yang tidak disematkan maksimal `max_items` dan
+    /// semua gambar muat di `MAX_IMAGES_TOTAL_BYTES`.
     pub fn trim(&mut self, max_items: usize) {
+        let size = |c: &Clip| c.image.as_ref().map_or(0, |i| i.png.len());
         let mut unpinned = 0;
+        let mut image_bytes: usize = self.clips.iter().filter(|c| c.pinned).map(size).sum();
         self.clips.retain(|c| {
             if c.pinned {
                 return true;
             }
+            let bytes = size(c);
+            // Yang baru saja disalin selalu ada, walaupun yang disematkan sudah penuh.
+            if bytes > 0 && unpinned > 0 && image_bytes + bytes > MAX_IMAGES_TOTAL_BYTES {
+                return false;
+            }
             unpinned += 1;
+            image_bytes += bytes;
             unpinned <= max_items
         });
     }
@@ -229,17 +321,16 @@ impl ClipHistory {
                 if words.is_empty() {
                     return true;
                 }
-                let text = c.text.to_lowercase();
+                let text = match &c.image {
+                    Some(i) => format!("gambar {}x{}", i.width, i.height),
+                    None => c.text.to_lowercase(),
+                };
                 let source = c.source.as_deref().unwrap_or_default().to_lowercase();
                 words.iter().all(|w| text.contains(w) || source.contains(w))
             })
             .collect();
         found.sort_by_key(|c| !c.pinned); // sort stabil: urutan waktu tetap
         found.into_iter().map(view).collect()
-    }
-
-    fn next_id(&self) -> u64 {
-        self.clips.iter().map(|c| c.id).max().unwrap_or(0) + 1
     }
 }
 
@@ -248,6 +339,7 @@ fn view(c: &Clip) -> ClipView {
         id: c.id,
         preview: c.text.trim_start().chars().take(PREVIEW_CHARS).collect(),
         chars: c.text.chars().count(),
+        image: c.image.as_ref().map(|i| (i.width, i.height)),
         copied_at: c.copied_at,
         source: c.source.clone(),
         pinned: c.pinned,
@@ -381,6 +473,88 @@ mod tests {
         let saved: Vec<_> = h.to_save(false).into_iter().map(|c| c.text).collect();
         assert_eq!(saved, ["alamat"]);
         assert_eq!(h.to_save(true).len(), 2);
+    }
+
+    /// PNG palsu: kepala file yang benar, lalu isi sembarang sepanjang `bytes`.
+    fn png(width: u32, height: u32, fill: u8, bytes: usize) -> Vec<u8> {
+        let mut p = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        p.extend(width.to_be_bytes());
+        p.extend(height.to_be_bytes());
+        p.resize(bytes.max(24), fill);
+        p
+    }
+
+    #[test]
+    fn images_are_recorded_next_to_text_and_deduplicated() {
+        let mut h = history(&["halo"]);
+        assert!(h.record_image(png(1440, 900, 1, 50), Some("CleanShot X".into()), 5, 100));
+        h.record("lagi".into(), None, 6, 100);
+        assert!(h.record_image(png(1440, 900, 1, 50), None, 7, 100));
+        assert_eq!(h.len(), 3);
+        let v = &h.search("")[0];
+        assert_eq!((v.image, v.preview.as_str(), v.source.as_deref()), (Some((1440, 900)), "", Some("CleanShot X")));
+        assert_eq!(h.search("gambar").len(), 1);
+        assert_eq!(h.search("1440x900 cleanshot").len(), 1);
+    }
+
+    #[test]
+    fn broken_or_oversized_images_are_skipped() {
+        let mut h = ClipHistory::default();
+        assert!(!h.record_image(b"bukan png".to_vec(), None, 1, 100));
+        assert!(!h.record_image(png(0, 5, 0, 50), None, 1, 100));
+        assert!(!h.record_image(png(40_000, 40_000, 0, 50), None, 1, 100));
+        assert!(!h.record_image(png(10, 10, 0, MAX_IMAGE_BYTES + 1), None, 1, 100));
+        assert!(h.is_empty());
+        assert_eq!(png_size(&png(3, 7, 0, 24)), Some((3, 7)));
+        assert_eq!(png_size(b"\x89PNG\r\n\x1a\n"), None);
+    }
+
+    #[test]
+    fn image_budget_drops_oldest_unpinned_images_but_keeps_text() {
+        let mut h = history(&["teks lama"]);
+        for i in 0..5u8 {
+            assert!(h.record_image(png(10, 10, i + 1, MAX_IMAGE_BYTES), None, 10 + i as u64, 100));
+        }
+        assert_eq!(h.search("gambar").len(), 5);
+        let oldest = h.search("gambar")[4].id;
+        h.toggle_pin(oldest, 100);
+        h.record_image(png(10, 10, 9, MAX_IMAGE_BYTES), None, 20, 100);
+        assert_eq!(h.search("gambar").len(), 5);
+        assert!(h.get(oldest).is_some(), "yang disematkan tetap ada");
+        assert_eq!(h.search("teks").len(), 1);
+    }
+
+    #[test]
+    fn newest_image_is_kept_even_when_pins_fill_the_budget() {
+        let mut h = ClipHistory::default();
+        for i in 0..5u8 {
+            h.record_image(png(10, 10, i + 1, MAX_IMAGE_BYTES), None, i as u64, 100);
+            let newest = h.clips[0].id;
+            h.toggle_pin(newest, 100);
+        }
+        h.record_image(png(10, 10, 9, MAX_IMAGE_BYTES), None, 9, 100);
+        assert_eq!(h.len(), 6);
+    }
+
+    #[test]
+    fn ids_and_file_names_are_not_reused_after_delete() {
+        let mut h = ClipHistory::default();
+        h.record_image(png(1, 1, 1, 50), None, 5, 100);
+        let first = h.clips[0].clone();
+        h.remove(first.id);
+        h.record_image(png(2, 2, 2, 50), None, 5, 100);
+        assert_ne!(h.clips[0].id, first.id);
+        assert_ne!(h.clips[0].image.as_ref().unwrap().file, first.image.unwrap().file);
+    }
+
+    #[test]
+    fn image_wins_only_without_useful_text() {
+        assert!(prefers_image(None));
+        assert!(prefers_image(Some(" \n")));
+        assert!(prefers_image(Some("https://contoh.com/foto.png")));
+        assert!(!prefers_image(Some("Laporan Q4\t1200")));
+        assert!(!prefers_image(Some("foto liburan.png")));
+        assert!(!prefers_image(Some("https://a.com dan https://b.com")));
     }
 
     #[test]

@@ -52,9 +52,12 @@ jobs:
           sleep 10
           printf 'uji salin docky' | pbcopy
           sleep 3
+          LANG=en_US.UTF-8 osascript -e "set the clipboard to (read (POSIX file \"$PWD/src-tauri/icons/128x128.png\") as «class PNGf»)"
+          sleep 3
           cat docky.log
           kill -0 $pid
           grep -q 'uji salin docky' "$data/clipboard.json" && echo "Clipboard tercatat" || echo "::warning::Salinan uji tidak tercatat"
+          ls "$data"/clipboard-images/*.png && echo "Gambar tercatat" || echo "::warning::Gambar uji tidak tercatat"
           kill $pid
       - name: Ukuran app
         run: du -sh target/universal-apple-darwin/release/bundle/macos/Docky.app target/universal-apple-darwin/release/bundle/dmg/*.dmg
