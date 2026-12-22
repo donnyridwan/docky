@@ -77,8 +77,8 @@ export interface FeatureStatus {
 
 /** Shortcut yang bisa dipilih, sama dengan SHORTCUTS di clipboard.rs. */
 export const SHORTCUTS: { value: string; label: string }[] = [
-  { value: "Control+Command+V", label: "⌃⌘V" },
   { value: "Shift+Command+V", label: "⇧⌘V" },
+  { value: "Control+Command+V", label: "⌃⌘V" },
   { value: "Control+Option+V", label: "⌃⌥V" },
 ];
 
@@ -317,7 +317,7 @@ let demoSettings: Settings = {
     enabled: false,
     max_items: 100,
     persist: false,
-    shortcut: "Control+Command+V",
+    shortcut: "Shift+Command+V",
     ignored_apps: ["com.1password.1password", "com.apple.Passwords", "com.bitwarden.desktop"],
   },
 };

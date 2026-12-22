@@ -30,7 +30,7 @@ pub const DEFAULT_IGNORED_APPS: &[&str] = &[
 ];
 
 /// Shortcut yang bisa dipilih. Nilai pertama adalah bawaan.
-pub const SHORTCUTS: &[&str] = &["Control+Command+V", "Shift+Command+V", "Control+Option+V"];
+pub const SHORTCUTS: &[&str] = &["Shift+Command+V", "Control+Command+V", "Control+Option+V"];
 
 /// Teks lebih besar dari ini dilewati, supaya riwayat tetap ringan.
 pub const MAX_TEXT_BYTES: usize = 200_000;
@@ -390,6 +390,19 @@ mod tests {
         assert!(!ClipboardAccess::from_raw(1).can_read());
         assert!(!ClipboardAccess::from_raw(3).can_read());
         assert!(!ClipboardAccess::from_raw(77).can_read());
+    }
+
+    #[test]
+    fn new_default_shortcut_never_replaces_a_saved_one() {
+        let load = |json: &str| {
+            let mut s: ClipboardSettings = serde_json::from_str(json).unwrap();
+            s.normalize();
+            s.shortcut
+        };
+        assert_eq!(load("{}").as_deref(), Some("Shift+Command+V"));
+        // Tersimpan dari 0.1.14, waktu bawaannya masih ⌃⌘V.
+        assert_eq!(load(r#"{"shortcut":"Control+Command+V"}"#).as_deref(), Some("Control+Command+V"));
+        assert_eq!(load(r#"{"shortcut":null}"#), None);
     }
 
     #[test]

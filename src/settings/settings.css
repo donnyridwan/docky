@@ -531,8 +531,9 @@ body,
   border-radius: 14px;
   background: var(--fill) url("../assets/icons/select.svg") no-repeat right 9px center / 10px;
   color: inherit;
+  /* Tebal bawaan (400): dengan tebal lain, WebKit menggambar menu pilihannya
+     memakai huruf serif (bugs.webkit.org/show_bug.cgi?id=266211). */
   font: inherit;
-  font-weight: 500;
 }
 
 .select:disabled {

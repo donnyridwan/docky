@@ -80,7 +80,7 @@ tccutil reset Accessibility com.gandariastudio.docky
 
 ### Riwayat clipboard
 
-Pengaturan → **Clipboard** menyalakan pencatatan teks yang disalin. Buka riwayat dengan **⌃⌘V** (bisa diganti atau dimatikan), dari menu ⋯, atau dari menu ikon menu bar. Ketik untuk mencari, pilih dengan panah, tekan Return: teksnya tersalin dan fokus kembali ke app sebelumnya, tinggal tempel dengan ⌘V. Salinan bisa disematkan supaya tidak ikut terhapus.
+Pengaturan → **Clipboard** menyalakan pencatatan teks yang disalin. Buka riwayat dengan **⇧⌘V** (bisa diganti atau dimatikan; selama aktif, fungsi shortcut itu di app lain tidak jalan), dari menu ⋯, atau dari menu ikon menu bar. Ketik untuk mencari, pilih dengan panah, tekan Return: teksnya tersalin dan fokus kembali ke app sebelumnya, tinggal tempel dengan ⌘V. Salinan bisa disematkan supaya tidak ikut terhapus.
 
 - Fitur ini mati sampai dinyalakan. Selama mati, clipboard tidak dibaca sama sekali.
 - Isi yang ditandai rahasia, sementara, atau buatan app ([nspasteboard.org](https://nspasteboard.org)) dilewati tanpa dibaca. Pengelola kata sandi umum juga diabaikan sejak awal; daftarnya bisa diubah. macOS tidak memberi tahu app mana yang menyalin, jadi Docky memakai app yang sedang atau baru saja di depan. Kata sandi yang disalin dari app yang tidak memberi tanda dan tidak ada di daftar itu tetap tercatat.
