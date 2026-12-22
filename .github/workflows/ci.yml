@@ -39,6 +39,23 @@ jobs:
       - name: Bundle .dmg universal (Apple Silicon + Intel)
         # Tanpa paket update; .dmg untuk dicoba langsung, bukan rilis.
         run: npx tauri build --target universal-apple-darwin --bundles app,dmg --config src-tauri/tauri.no-updater.conf.json
+      - name: Buka app dengan scroll dan clipboard menyala
+        # App yang mati saat dibuka tidak bisa memperbaiki diri lewat update, jadi
+        # dipastikan hidup sebelum dirilis. Izin macOS di runner bisa menahan
+        # pencatatan clipboard, jadi bagian itu hanya peringatan.
+        run: |
+          data="$HOME/Library/Application Support/Docky"
+          mkdir -p "$data"
+          echo '{"welcome_seen":true,"scroll":{"enabled":true},"clipboard":{"enabled":true,"persist":true}}' > "$data/settings.json"
+          "$(ls target/universal-apple-darwin/release/bundle/macos/Docky.app/Contents/MacOS/* | head -1)" > docky.log 2>&1 &
+          pid=$!
+          sleep 10
+          printf 'uji salin docky' | pbcopy
+          sleep 3
+          cat docky.log
+          kill -0 $pid
+          grep -q 'uji salin docky' "$data/clipboard.json" && echo "Clipboard tercatat" || echo "::warning::Salinan uji tidak tercatat"
+          kill $pid
       - name: Ukuran app
         run: du -sh target/universal-apple-darwin/release/bundle/macos/Docky.app target/universal-apple-darwin/release/bundle/dmg/*.dmg
       - name: Simpan .dmg sebagai artifact
