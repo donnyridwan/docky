@@ -17,7 +17,7 @@ Docky berjalan tanpa ikon di dock. Klik ikon Docky di menu bar untuk membuka pan
   - *Bersih brutal*: tutup **semua** app, termasuk browser dan app di preset, ganti dock, lalu buka ulang app preset dari awal tanpa jendela dan tab lama (`open -F`). Yang dibuka ulang hanya app yang "buka otomatis"-nya menyala; app dengan saklar mati tetap tertutup. Docky, Finder, app menu bar, dan daftar Pengecualian dibiarkan; app dengan pekerjaan belum disimpan tetap tidak dipaksa tutup. Browser yang diatur memulihkan tab sendiri (misalnya Chrome "Continue where you left off", atau Arc) tetap membuka tab lamanya; matikan pengaturan itu kalau ingin benar-benar bersih.
   - *Ganti dock saja*: hanya mengganti isi dock.
 - **Jalankan** (kanan bawah) menjalankan preset.
-- **Menu ⋯** berisi Pengaturan, Kembalikan preset terakhir, Dock asli, Ciutkan, Periksa update, dan Keluar. Saat Pengaturan terbuka, panel disembunyikan; panel muncul lagi saat Pengaturan ditutup.
+- **Menu ⋯** berisi Riwayat clipboard, Pengaturan, Kembalikan preset terakhir, Dock asli, Ciutkan, Periksa update, dan Keluar. Saat Pengaturan terbuka, panel disembunyikan; panel muncul lagi saat Pengaturan ditutup.
 - **Kembalikan preset terakhir** membatalkan preset terakhir: dock dipulihkan dan app yang tadi ditutup dibuka lagi. Dokumen di dalam app belum tentu ikut kembali, tergantung apakah app itu memulihkan jendelanya sendiri.
 - **Dock asli** (menu ⋯ atau menu ikon menu bar) memulihkan dock seperti sebelum Docky pertama dipakai.
 - **Pemisah** ditulis ke dock sebagai spasi kecil (`small-spacer-tile`), karena macOS tidak punya garis di antara app.
@@ -54,7 +54,41 @@ Prinsip penanganan masalah: kalau ragu, Docky lebih baik tidak mengubah apa pun 
 | App gagal dibuka | Catat di ringkasan; preset tetap selesai |
 | App punya pekerjaan belum disimpan atau macet | Tunggu sekitar 5 detik, lanjut tanpa app itu, sebut di ringkasan |
 
-Di luar lingkup versi pertama: tab browser, desktop lain (Spaces), monitor kedua, posisi jendela, shortcut keyboard per preset, jadwal otomatis, Focus mode / Shortcuts, dan URL atau profil browser per preset.
+### Balik arah scroll
+
+Pengaturan → **Scroll** membalik arah scroll untuk mouse tanpa mengubah trackpad, atau sebaliknya. Naik-turun dan kiri-kanan bisa dipilih terpisah. Fitur ini mati sampai dinyalakan; begitu dinyalakan, yang dibalik hanya mouse.
+
+- "Dibalik" artinya kebalikan dari arah yang diatur di Pengaturan macOS (Natural scrolling).
+- Trackpad dan Magic Mouse diatur bersama, karena macOS mengirim scroll keduanya dengan cara yang sama. Mouse dengan driver yang memperhalus scroll tetap dianggap mouse.
+- Docky hanya menerima event scroll. Ketikan, klik, dan isi layar tidak pernah dibaca.
+
+Mengubah arah scroll butuh izin dari macOS. Nama izinnya tergantung versi:
+
+| macOS | Bagian di Privacy & Security | Cara |
+|---|---|---|
+| 13 sampai 26 | Accessibility | Nyalakan Docky |
+| 27.0 sampai 27.2 | Device Control and Data Access | Nyalakan Docky |
+| 27.3 atau lebih baru | System & App Protection Override | Klik **+**, pilih Docky, pilih **Override System Protections**, setujui kelima peringatannya |
+
+Tanpa izin ini scroll tetap seperti biasa, dan Docky menampilkan langkahnya di Pengaturan. Sebelum mencabut izin, matikan dulu fiturnya di Docky: macOS bisa menahan input sebentar kalau izin dicabut selagi fitur aktif. Docky mengecek izin setiap setengah detik dan langsung melepas diri.
+
+**Izin berhenti berlaku setelah update.** Build beta ditandatangani ad-hoc, jadi macOS menganggap setiap versi sebagai app berbeda. Kalau scroll tidak dibalik lagi setelah update, hapus Docky dari daftar izin dengan tombol **−** lalu tambahkan lagi, atau jalankan ini di Terminal lalu beri izin ulang:
+
+```bash
+tccutil reset Accessibility com.gandariastudio.docky
+```
+
+### Riwayat clipboard
+
+Pengaturan → **Clipboard** menyalakan pencatatan teks yang disalin. Buka riwayat dengan **⌃⌘V** (bisa diganti atau dimatikan), dari menu ⋯, atau dari menu ikon menu bar. Ketik untuk mencari, pilih dengan panah, tekan Return: teksnya tersalin dan fokus kembali ke app sebelumnya, tinggal tempel dengan ⌘V. Salinan bisa disematkan supaya tidak ikut terhapus.
+
+- Fitur ini mati sampai dinyalakan. Selama mati, clipboard tidak dibaca sama sekali.
+- Isi yang ditandai rahasia, sementara, atau buatan app ([nspasteboard.org](https://nspasteboard.org)) dilewati tanpa dibaca. Pengelola kata sandi umum juga diabaikan sejak awal; daftarnya bisa diubah. macOS tidak memberi tahu app mana yang menyalin, jadi Docky memakai app yang sedang atau baru saja di depan. Kata sandi yang disalin dari app yang tidak memberi tanda dan tidak ada di daftar itu tetap tercatat.
+- Riwayat hanya ada di memori dan hilang saat Docky ditutup, kecuali yang disematkan atau kalau **Simpan setelah Docky ditutup** dinyalakan. File-nya hanya bisa dibaca akunmu, tapi tidak dienkripsi.
+- Maksimal 100 salinan (bisa diganti 50 sampai 500), masing-masing sampai 200 KB. Gambar, file, dan format teks tidak dicatat.
+- macOS 15.4 atau lebih baru bisa meminta izin membaca clipboard. Atur Docky ke pilihan yang selalu mengizinkan di Privacy & Security → **Paste from Other Apps**; kalau macOS masih bertanya setiap kali, Docky berhenti mencatat supaya dialognya tidak muncul terus.
+
+Di luar lingkup versi pertama: tab browser, desktop lain (Spaces), monitor kedua, posisi jendela, shortcut keyboard per preset, jadwal otomatis, Focus mode / Shortcuts, URL atau profil browser per preset, arah scroll per perangkat, gambar di riwayat clipboard, dan menempel otomatis.
 
 ## Pasang (beta)
 
@@ -84,9 +118,10 @@ Semua data ada di `~/Library/Application Support/Docky/`:
 | File | Isi | Kapan ditulis |
 |---|---|---|
 | `presets.json` | Semua preset, dengan nomor versi format | Saat preset dibuat atau diedit |
-| `settings.json` | Daftar pengecualian, batas waktu tunggu, penanda layar pengenalan | Saat pengaturan diubah |
+| `settings.json` | Daftar pengecualian, batas waktu tunggu, penanda layar pengenalan, pengaturan scroll dan clipboard | Saat pengaturan diubah |
 | `dockbackup.plist` | Cadangan dock asli | Sekali, saat Docky pertama dipakai; tidak pernah ditimpa |
 | `lastsnapshot.json` | Potret kondisi sebelum preset terakhir | Setiap kali preset dijalankan |
+| `clipboard.json` | Salinan yang disematkan, atau seluruh riwayat kalau diminta disimpan | Saat riwayat berubah; dihapus kalau kosong |
 
 App di preset dicatat dengan bundle ID (contoh `com.figma.Desktop`), bukan lokasi file, karena bundle ID tetap sama walaupun app dipindah atau di-update. Setiap penulisan memakai file sementara yang lalu menggantikan file lama, supaya file tidak rusak kalau Mac mati di tengah proses.
 
@@ -134,7 +169,7 @@ npm install
 npm run tauri dev
 ```
 
-Tampilan juga bisa dikembangkan di browser biasa tanpa Mac: `npm run dev` lalu buka `http://localhost:1420` (panel) atau `http://localhost:1420/settings.html` (Pengaturan). Di luar Tauri, `src/api.ts` memakai data contoh.
+Tampilan juga bisa dikembangkan di browser biasa tanpa Mac: `npm run dev` lalu buka `http://localhost:1420` (panel), `http://localhost:1420/settings.html` (Pengaturan), atau `http://localhost:1420/clipboard.html` (riwayat clipboard). Tambahkan `?izin=scroll` atau `?izin=clipboard` di Pengaturan untuk melihat keadaan izin belum ada. Di luar Tauri, `src/api.ts` memakai data contoh.
 
 ### Struktur
 
@@ -144,24 +179,29 @@ crates/docky-core/     Logika murni, dites dengan cargo test (jalan juga di Linu
   src/dock.rs          Pengolahan isi dock (com.apple.dock): ganti app, folder kanan utuh
   src/store.rs         PresetStore, settings, SnapshotManager, cadangan dock; tulis atomik
   src/engine.rs        Alur lima langkah, Kembalikan, Dock asli; trait AppController & DockManager
+  src/scroll.rs        Balik arah scroll: sumber event (mouse/trackpad) dan sumbu yang dibalik
+  src/clipboard.rs     Riwayat clipboard: aturan privasi, urutan, sematan, pencarian
   src/scanner.rs       AppScanner: app terpasang dari Info.plist
   src/fakes.rs         AppController dan DockManager palsu untuk tes
   tests/fixtures/      Contoh file dock beberapa versi macOS
 src-tauri/             App Tauri
   src/lib.rs           Tauri command, ikon menu bar, jendela panel dan Pengaturan
-  src/platform/        AppController (NSRunningApplication), DockManager, ikon app (NSWorkspace)
+  src/clipboard.rs     Pemantau clipboard, shortcut, dan jendela riwayat
+  src/platform/        AppController (NSRunningApplication), DockManager, ikon app (NSWorkspace),
+                       event tap scroll (scroll.rs), NSPasteboard (pasteboard.rs)
 src/                   Tampilan React + TypeScript
   panel/               Panel mengambang (Figma "Docky UI" › eXPERIMENT › Panel Docky · K1)
   settings/            Jendela Pengaturan (Figma "Docky UI" › eXPERIMENT › Redesign Pengaturan, S1–S6)
+  clipboard/           Jendela riwayat clipboard (belum ada di Figma, begitu juga bagian Scroll dan Clipboard)
   components/          Tab preset, rak dock, pilihan mode, popover Tambah app, menu
   assets/icons/        Ikon 16 px dari Figma
 ```
 
-Hanya `AppController` dan `DockManager` yang menyentuh macOS. Keduanya trait dengan versi palsu, jadi sebagian besar tes tidak menutup app atau mengubah dock sungguhan.
+Alur preset menyentuh macOS hanya lewat `AppController` dan `DockManager`. Keduanya trait dengan versi palsu, jadi sebagian besar tes tidak menutup app atau mengubah dock sungguhan.
 
 Isi dock dibaca dan ditulis lewat `defaults export` / `defaults import com.apple.dock` (isi yang sama dengan `~/Library/Preferences/com.apple.dock.plist`), supaya perubahan melewati `cfprefsd` dan tidak ditimpa cache preferensi, lalu Dock di-restart dengan `killall Dock`.
 
-Tauri command yang dipanggil tampilan: `scan_apps`, `list_presets`, `save_preset`, `delete_preset`, `preset_from_current`, `get_settings`, `save_settings`, `run_preset`, `undo_last`, `restore_original_dock`, `app_status`, serta perintah jendela (`resize_panel`, `hide_panel`, `open_settings`, `quit_app`). Progres `run_preset` dikirim lewat event `run-progress`, satu event per langkah.
+Tauri command yang dipanggil tampilan: `scan_apps`, `list_presets`, `save_preset`, `delete_preset`, `preset_from_current`, `get_settings`, `save_settings`, `run_preset`, `undo_last`, `restore_original_dock`, `app_status`, `feature_status`, `request_scroll_permission`, `clipboard_search`, `clipboard_use`, `clipboard_toggle_pin`, `clipboard_remove`, `clipboard_clear`, serta perintah jendela (`resize_panel`, `hide_panel`, `open_settings`, `quit_app`). Progres `run_preset` dikirim lewat event `run-progress`, satu event per langkah.
 
 ### Tes
 
@@ -173,7 +213,7 @@ cargo test
 npm run typecheck
 ```
 
-Tes otomatis mencakup penentuan app yang ditutup (dari daftar app berjalan, isi preset, dan pengecualian), pengolahan file dock dari beberapa versi macOS (folder di sisi kanan tetap utuh), konversi format preset lama ke baru, penanganan file rusak, dan seluruh alur menjalankan preset dengan versi palsu.
+Tes otomatis mencakup penentuan app yang ditutup (dari daftar app berjalan, isi preset, dan pengecualian), pengolahan file dock dari beberapa versi macOS (folder di sisi kanan tetap utuh), konversi format preset lama ke baru, penanganan file rusak, seluruh alur menjalankan preset dengan versi palsu, serta aturan scroll dan riwayat clipboard. Di Mac, `cargo test --workspace` juga membalik event scroll buatan dan membaca-tulis clipboard sementara, tanpa menyentuh clipboard pengguna.
 
 Contoh file dock di `crates/docky-core/tests/fixtures/` adalah tiruan format macOS 13, 14, dan 15. Tambahkan salinan asli dari Mac uji (`defaults export com.apple.dock dock-macosXX.plist`) setiap kali menguji versi macOS baru.
 
@@ -188,6 +228,12 @@ Lakukan di akun pengguna macOS terpisah supaya dock kerja tetap aman, di macOS 1
 - [ ] Pilihan "Dock asli"
 - [ ] Pengalaman pertama membuka Docky
 - [ ] Menjalankan preset selesai dalam kurang dari 10 detik, termasuk restart Dock
+- [ ] Balik arah scroll: mouse terbalik, trackpad tidak, di Finder, Safari, dan Chrome; termasuk sesudah Mac tidur
+- [ ] Mencabut izin scroll saat fiturnya aktif: mouse dan keyboard tetap bisa dipakai
+- [ ] Memberi izin scroll di macOS 27.3+ lewat tombol + dan Override System Protections
+- [ ] Riwayat clipboard: shortcut, cari, Return, lalu ⌘V masuk ke app sebelumnya; juga di atas app layar penuh
+- [ ] Menyalin kata sandi dari pengelola kata sandi: tidak muncul di riwayat
+- [ ] Izin "Paste from Other Apps" ditolak: tidak ada dialog berulang, Pengaturan menampilkan caranya
 
 ## Rilis dan distribusi
 

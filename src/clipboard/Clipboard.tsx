@@ -17,19 +17,22 @@ const HEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 /** Jendela riwayat clipboard: cari, pilih dengan panah dan Return, lalu tempel dengan ⌘V. */
 export function ClipboardWindow() {
   const [query, setQuery] = useState("");
-  const [clips, setClips] = useState<ClipView[] | null>(null);
+  /** Hasil pencarian beserta kata kuncinya, karena bisa tertinggal dari yang sedang diketik. */
+  const [found, setFound] = useState<{ query: string; clips: ClipView[] } | null>(null);
   const [hi, setHi] = useState(0);
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const queryRef = useRef("");
+  const pointer = useRef<{ x: number; y: number } | null>(null);
   queryRef.current = query;
 
   const load = useCallback(async (q: string) => {
-    const list = await api.clipboardSearch(q);
+    const clips = await api.clipboardSearch(q);
     // Jawaban untuk ketikan sebelumnya diabaikan.
-    if (queryRef.current === q) setClips(list);
+    if (queryRef.current === q) setFound({ query: q, clips });
+    return clips;
   }, []);
 
   // Dibuka: kosongkan pencarian, muat isi terbaru, baru minta jendela ditampilkan.
@@ -39,7 +42,10 @@ export function ClipboardWindow() {
     setHi(0);
     setConfirm(false);
     setError(null);
-    await load("").catch((e) => setError(errorMessage(e)));
+    pointer.current = null;
+    await load("").catch((e) => {
+      setError(errorMessage(e));
+    });
     if (listRef.current) listRef.current.scrollTop = 0;
     await api.clipboardReady().catch(() => {});
     inputRef.current?.focus();
@@ -56,8 +62,8 @@ export function ClipboardWindow() {
     listRef.current?.querySelector(".hl")?.scrollIntoView({ block: "nearest" });
   }, [hi]);
 
-  const list = clips ?? [];
-  const at = Math.min(hi, list.length - 1);
+  const list = found?.clips ?? [];
+  const at = Math.min(Math.max(0, hi), list.length - 1);
 
   const search = (q: string) => {
     setQuery(q);
@@ -71,6 +77,27 @@ export function ClipboardWindow() {
     api.clipboardUse(clip.id).catch((e) => setError(errorMessage(e)));
   };
 
+  /** Return tepat setelah mengetik: tunggu hasil untuk kata yang sekarang, jangan pakai daftar lama. */
+  const useHighlighted = async () => {
+    if (found?.query === query) {
+      if (list[at]) use(list[at]);
+      return;
+    }
+    try {
+      const [first] = await load(query);
+      if (first && queryRef.current === query) use(first);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+
+  /** Sorotan ikut kursor hanya kalau kursornya bergerak, bukan karena daftar bergeser di bawahnya. */
+  const onPointer = (e: React.MouseEvent, i: number) => {
+    const last = pointer.current;
+    pointer.current = { x: e.screenX, y: e.screenY };
+    if (last && (last.x !== e.screenX || last.y !== e.screenY)) setHi(i);
+  };
+
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -81,9 +108,9 @@ export function ClipboardWindow() {
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setHi(Math.max(0, at - 1));
-    } else if (e.key === "Enter" && e.target === inputRef.current && !e.nativeEvent.isComposing && list[at]) {
+    } else if (e.key === "Enter" && e.target === inputRef.current && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      use(list[at]);
+      useHighlighted();
     }
   };
 
@@ -103,7 +130,7 @@ export function ClipboardWindow() {
 
       <ul className="clip-list" ref={listRef}>
         {list.map((c, i) => (
-          <li key={c.id} className={i === at ? "hl" : ""} onMouseEnter={() => setHi(i)}>
+          <li key={c.id} className={i === at ? "hl" : ""} onMouseMove={(e) => onPointer(e, i)}>
             <button className="clip-main" onClick={() => use(c)}>
               <span className="clip-text">
                 {HEX.test(c.preview.trim()) && <i className="clip-color" style={{ background: c.preview.trim() }} />}
@@ -129,9 +156,9 @@ export function ClipboardWindow() {
             </button>
           </li>
         ))}
-        {clips !== null && list.length === 0 && (
+        {found && list.length === 0 && (
           <li className="clip-empty">
-            {query.trim() ? "Tidak ada yang cocok." : "Belum ada riwayat. Teks yang kamu salin mulai sekarang muncul di sini."}
+            {found.query.trim() ? "Tidak ada yang cocok." : "Belum ada riwayat. Teks yang kamu salin mulai sekarang muncul di sini."}
           </li>
         )}
       </ul>

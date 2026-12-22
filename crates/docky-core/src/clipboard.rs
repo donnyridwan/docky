@@ -33,7 +33,7 @@ pub const DEFAULT_IGNORED_APPS: &[&str] = &[
 pub const SHORTCUTS: &[&str] = &["Control+Command+V", "Shift+Command+V", "Control+Option+V"];
 
 /// Teks lebih besar dari ini dilewati, supaya riwayat tetap ringan.
-pub const MAX_TEXT_BYTES: usize = 1_000_000;
+pub const MAX_TEXT_BYTES: usize = 200_000;
 const PREVIEW_CHARS: usize = 300;
 
 /// Pengaturan clipboard di settings.json. Mati sampai pengguna menyalakannya.
@@ -102,10 +102,13 @@ impl ClipboardAccess {
 }
 
 /// Boleh dicatat? Ditentukan dari tipe data dan app sumber saja, sebelum isinya dibaca.
-pub fn may_record(types: &[String], source: Option<&str>, settings: &ClipboardSettings) -> bool {
+///
+/// `sources`: semua app yang mungkin jadi sumbernya. macOS tidak memberi tahu app
+/// mana yang menyalin, jadi kalau salah satunya diabaikan, isinya tidak dicatat.
+pub fn may_record(types: &[String], sources: &[String], settings: &ClipboardSettings) -> bool {
     settings.enabled
         && !types.iter().any(|t| t == DOCKY_TYPE || PRIVATE_TYPES.contains(&t.as_str()))
-        && !source.is_some_and(|s| settings.ignored_apps.iter().any(|a| a == s))
+        && !sources.iter().any(|s| settings.ignored_apps.contains(s))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,23 +282,25 @@ mod tests {
     fn nothing_is_recorded_until_the_user_turns_it_on() {
         let s = ClipboardSettings::default();
         assert!(!s.enabled && !s.persist);
-        assert!(!may_record(&types(&["public.utf8-plain-text"]), None, &s));
-        assert!(may_record(&types(&["public.utf8-plain-text"]), None, &on()));
+        assert!(!may_record(&types(&["public.utf8-plain-text"]), &[], &s));
+        assert!(may_record(&types(&["public.utf8-plain-text"]), &[], &on()));
     }
 
     #[test]
     fn secrets_and_transient_content_are_never_recorded() {
         for t in PRIVATE_TYPES {
-            assert!(!may_record(&types(&["public.utf8-plain-text", t]), Some("com.apple.Safari"), &on()), "{t}");
+            assert!(!may_record(&types(&["public.utf8-plain-text", t]), &types(&["com.apple.Safari"]), &on()), "{t}");
         }
     }
 
     #[test]
     fn ignored_apps_and_own_writes_are_not_recorded() {
         let text = types(&["public.utf8-plain-text"]);
-        assert!(!may_record(&text, Some("com.bitwarden.desktop"), &on()));
-        assert!(may_record(&text, Some("com.figma.Desktop"), &on()));
-        assert!(!may_record(&types(&["public.utf8-plain-text", DOCKY_TYPE]), None, &on()));
+        assert!(!may_record(&text, &types(&["com.bitwarden.desktop"]), &on()));
+        assert!(may_record(&text, &types(&["com.figma.Desktop"]), &on()));
+        // Disalin di Bitwarden, lalu langsung pindah ke browser sebelum sempat dicek.
+        assert!(!may_record(&text, &types(&["com.bitwarden.desktop", "com.apple.Safari"]), &on()));
+        assert!(!may_record(&types(&["public.utf8-plain-text", DOCKY_TYPE]), &[], &on()));
     }
 
     #[test]

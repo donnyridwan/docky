@@ -23,6 +23,8 @@ const HEIGHT: f64 = 480.0;
 /// macOS tidak memberi tahu saat clipboard berubah, jadi nomor perubahannya dicek berkala.
 const POLL_EVERY: Duration = Duration::from_millis(500);
 const RETRY_ACCESS_EVERY: Duration = Duration::from_secs(2);
+/// Jeda setelah clipboard berubah, supaya app sumber selesai menulis isi dan penandanya.
+const SETTLE: Duration = Duration::from_millis(80);
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -37,6 +39,10 @@ struct Inner {
     /// Satu pembaca/penulis clipboard dalam satu waktu.
     pasteboard: Mutex<()>,
     shortcut_failed: AtomicBool,
+    /// Satu penulisan ke disk dalam satu waktu.
+    disk: Mutex<()>,
+    /// App lain yang terakhir terlihat di depan.
+    last_front: Mutex<Option<FrontApp>>,
     /// App yang di depan sebelum jendela riwayat dibuka, untuk mengembalikan fokus.
     previous: Mutex<Option<FrontApp>>,
     tray_item: Mutex<Option<MenuItem<Wry>>>,
@@ -62,6 +68,8 @@ impl ClipboardService {
             access: Mutex::new(ClipboardAccess::NotAsked),
             pasteboard: Mutex::new(()),
             shortcut_failed: AtomicBool::new(false),
+            disk: Mutex::new(()),
+            last_front: Mutex::new(None),
             previous: Mutex::new(None),
             tray_item: Mutex::new(None),
         });
@@ -128,10 +136,12 @@ impl ClipboardService {
 impl Inner {
     /// Tulis yang memang harus ada di disk (lihat `ClipHistory::to_save`).
     fn save(&self) {
+        // `persist` dibaca setelah giliran menulis didapat, supaya penulisan lama tidak
+        // menimpa hasil penulisan sesudah "Simpan setelah Docky ditutup" dimatikan.
+        let _turn = self.disk.lock().unwrap();
         let persist = self.settings.lock().unwrap().persist;
-        // Kunci riwayat dipegang selama menulis, supaya dua penulisan tidak bersilangan.
-        let history = self.history.lock().unwrap();
-        if let Err(e) = self.storage.save_clips(history.to_save(persist)) {
+        let clips = self.history.lock().unwrap().to_save(persist);
+        if let Err(e) = self.storage.save_clips(clips) {
             eprintln!("Docky: riwayat clipboard tidak tersimpan: {e}");
         }
     }
@@ -186,16 +196,26 @@ fn record_new(
     settings: &ClipboardSettings,
     seen: &mut Option<isize>,
 ) -> bool {
-    let _guard = inner.pasteboard.lock().unwrap();
-    let count = pasteboard.change_count();
-    let before = seen.replace(count);
-    if before.is_none() || before == Some(count) {
+    let front = FrontApp::current();
+    // Salinan ini dibuat di antara pengecekan sebelumnya dan sekarang, jadi sumbernya
+    // app yang di depan waktu itu atau yang sekarang.
+    let earlier = match &front {
+        Some(f) if !f.is_docky() => inner.last_front.lock().unwrap().replace(f.clone()),
+        _ => inner.last_front.lock().unwrap().clone(),
+    };
+    let before = seen.replace(pasteboard.change_count());
+    if before.is_none() || before == *seen {
         return false;
     }
-    let source = FrontApp::current();
-    let source_id = source.as_ref().and_then(FrontApp::bundle_id);
+    thread::sleep(SETTLE);
+
+    let _guard = inner.pasteboard.lock().unwrap();
+    let count = pasteboard.change_count();
+    *seen = Some(count);
+    let candidates = [earlier, front];
+    let sources: Vec<String> = candidates.iter().flatten().filter_map(FrontApp::bundle_id).collect();
     // Tipe datanya dulu: isi yang ditandai rahasia tidak pernah dibaca.
-    if !may_record(&pasteboard.types(), source_id.as_deref(), settings) {
+    if !may_record(&pasteboard.types(), &sources, settings) {
         return false;
     }
     let text = pasteboard.text();
@@ -204,8 +224,12 @@ fn record_new(
         *seen = before;
         return false;
     }
+    // Penanda rahasia bisa ditambahkan belakangan tanpa mengubah nomor perubahan.
+    if !may_record(&pasteboard.types(), &sources, settings) {
+        return false;
+    }
     let Some(text) = text else { return false };
-    let name = source.and_then(|s| s.name());
+    let name = candidates.into_iter().flatten().next().and_then(|s| s.name());
     inner.history.lock().unwrap().record(text, name, now(), settings.max_items)
 }
 
@@ -225,7 +249,11 @@ pub fn open(app: &AppHandle) {
     if !service.inner.settings.lock().unwrap().enabled {
         return;
     }
-    *service.inner.previous.lock().unwrap() = FrontApp::current().filter(|a| !a.is_docky());
+    // Dibuka dari panel: Docky sendiri yang di depan, jadi pakai app sebelumnya.
+    let previous = FrontApp::current()
+        .filter(|a| !a.is_docky())
+        .or_else(|| service.inner.last_front.lock().unwrap().clone());
+    *service.inner.previous.lock().unwrap() = previous;
     if app.get_webview_window(WINDOW).is_some() {
         let _ = app.emit_to(WINDOW, "clipboard-open", ());
         return;
@@ -273,9 +301,11 @@ fn hide(app: &AppHandle, restore_focus: bool) {
 
 // ---- Perintah Tauri -----------------------------------------------------
 
+/// Dari menu panel: panel ditutup supaya tidak menutupi app yang akan ditempeli.
 #[tauri::command]
 pub fn open_clipboard(app: AppHandle) {
     open(&app);
+    let _ = crate::hide_panel(app);
 }
 
 /// Isi jendela sudah siap: letakkan di tengah layar tempat kursor, lalu tampilkan.
@@ -294,7 +324,7 @@ pub fn hide_clipboard(app: AppHandle) {
     hide(&app, true);
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clipboard_search(state: tauri::State<'_, ClipboardService>, query: String) -> Vec<ClipView> {
     state.inner.history.lock().unwrap().search(&query)
 }

@@ -78,6 +78,7 @@ mod unsupported {
     pub fn request_input_permission() {}
     pub fn open_clipboard_permission() {}
 
+    #[derive(Clone)]
     pub struct FrontApp;
     impl FrontApp {
         pub fn current() -> Option<Self> {

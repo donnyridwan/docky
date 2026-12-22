@@ -60,6 +60,7 @@ impl SystemPasteboard {
 }
 
 /// App yang sedang di depan.
+#[derive(Clone)]
 pub struct FrontApp(Retained<NSRunningApplication>);
 
 impl FrontApp {
@@ -117,7 +118,7 @@ mod tests {
         assert_ne!(p.change_count(), before);
         assert_eq!(p.text().as_deref(), Some("halo 🙂\nbaris dua"));
         let on = ClipboardSettings { enabled: true, ..Default::default() };
-        assert!(!may_record(&p.types(), None, &on), "tulisan Docky sendiri tidak dicatat lagi");
+        assert!(!may_record(&p.types(), &[], &on), "tulisan Docky sendiri tidak dicatat lagi");
         release(p);
     }
 
@@ -127,9 +128,9 @@ mod tests {
         p.0.clearContents();
         p.0.setString_forType(&NSString::from_str("rahasia"), unsafe { NSPasteboardTypeString });
         let on = ClipboardSettings { enabled: true, ..Default::default() };
-        assert!(may_record(&p.types(), None, &on));
+        assert!(may_record(&p.types(), &[], &on));
         p.0.setString_forType(&NSString::from_str(""), &NSString::from_str("org.nspasteboard.ConcealedType"));
-        assert!(!may_record(&p.types(), None, &on));
+        assert!(!may_record(&p.types(), &[], &on));
         release(p);
     }
 

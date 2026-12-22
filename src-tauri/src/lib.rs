@@ -246,7 +246,7 @@ struct FeatureStatus {
     shortcut_failed: bool,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn feature_status(scroll: tauri::State<'_, ScrollReverser>, clips: tauri::State<'_, ClipboardService>) -> FeatureStatus {
     FeatureStatus {
         scroll: scroll.status(),
