@@ -305,6 +305,7 @@ export function Panel() {
 
   const openMoreMenu = (anchor: HTMLElement) =>
     showMenu(anchor, [
+      { text: "Riwayat clipboard…", enabled: !!settings?.clipboard.enabled, action: () => api.openClipboard() },
       { text: "Pengaturan…", action: () => api.openSettings() },
       { text: "Kembalikan preset terakhir", enabled: !busy && !!status?.can_undo, action: undo },
       { text: "Dock asli…", enabled: !busy && !!status?.has_backup, action: confirmOriginal },

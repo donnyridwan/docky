@@ -6,6 +6,7 @@
 //! | settings.json      | Pengecualian, batas waktu, penanda pengenalan   |
 //! | dockbackup.plist   | Cadangan dock asli, ditulis sekali              |
 //! | lastsnapshot.json  | Potret kondisi sebelum preset terakhir          |
+//! | clipboard.json     | Riwayat clipboard yang disimpan                 |
 //!
 //! Setiap penulisan memakai file sementara yang lalu menggantikan file lama.
 
@@ -16,6 +17,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::clipboard::Clip;
 use crate::model::{Preset, PresetApp, PresetMode, RunningApp, Settings};
 
 pub const PRESETS_FILE: &str = "presets.json";
@@ -23,6 +25,7 @@ pub const PRESETS_BROKEN_FILE: &str = "presets.broken.json";
 pub const SETTINGS_FILE: &str = "settings.json";
 pub const DOCK_BACKUP_FILE: &str = "dockbackup.plist";
 pub const SNAPSHOT_FILE: &str = "lastsnapshot.json";
+pub const CLIPBOARD_FILE: &str = "clipboard.json";
 
 /// Versi format presets.json yang ditulis versi ini.
 pub const PRESETS_FORMAT_VERSION: u32 = 1;
@@ -45,12 +48,25 @@ fn io_err(path: &Path, source: std::io::Error) -> StoreError {
 
 /// Tulis file secara atomik: tulis ke file sementara, fsync, lalu rename.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    write_atomic_with(path, bytes, fs::OpenOptions::new().write(true).create(true).truncate(true))
+}
+
+/// Sama dengan `write_atomic`, tapi file hanya bisa dibaca akun pengguna ini.
+fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    write_atomic_with(path, bytes, &options)
+}
+
+fn write_atomic_with(path: &Path, bytes: &[u8], options: &fs::OpenOptions) -> Result<(), StoreError> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(dir).map_err(|e| io_err(dir, e))?;
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("data");
     let tmp = dir.join(format!(".{file_name}.tmp-{}", std::process::id()));
     let result = (|| {
-        let mut f = fs::File::create(&tmp)?;
+        let mut f = options.open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
@@ -153,6 +169,15 @@ pub struct Snapshot {
     /// Deretan app di dock (`persistent-apps`) sebagai plist XML.
     pub dock_apps_plist: String,
     pub show_recents: Option<bool>,
+}
+
+/// Versi format clipboard.json yang ditulis versi ini.
+const CLIPBOARD_FORMAT_VERSION: u32 = 1;
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ClipboardFile {
+    version: u32,
+    clips: Vec<Clip>,
 }
 
 /// Akses ke semua file data Docky di satu folder.
@@ -264,12 +289,38 @@ impl Storage {
     }
 
     pub fn clear_snapshot(&self) -> Result<(), StoreError> {
-        let path = self.path(SNAPSHOT_FILE);
+        self.remove_optional(SNAPSHOT_FILE)
+    }
+
+    fn remove_optional(&self, name: &str) -> Result<(), StoreError> {
+        let path = self.path(name);
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(io_err(&path, e)),
         }
+    }
+
+    // ---- clipboard.json ------------------------------------------------
+
+    /// Baca riwayat clipboard. File rusak atau tidak ada → riwayat kosong.
+    pub fn load_clips(&self) -> Result<Vec<Clip>, StoreError> {
+        Ok(self
+            .read_optional(CLIPBOARD_FILE)?
+            .and_then(|b| serde_json::from_slice::<ClipboardFile>(&b).ok())
+            .filter(|f| f.version == CLIPBOARD_FORMAT_VERSION)
+            .map(|f| f.clips)
+            .unwrap_or_default())
+    }
+
+    /// Simpan riwayat clipboard. Kalau tidak ada yang disimpan, filenya dihapus.
+    pub fn save_clips(&self, clips: Vec<Clip>) -> Result<(), StoreError> {
+        if clips.is_empty() {
+            return self.remove_optional(CLIPBOARD_FILE);
+        }
+        let file = ClipboardFile { version: CLIPBOARD_FORMAT_VERSION, clips };
+        let bytes = serde_json::to_vec(&file).expect("serialisasi clipboard");
+        write_atomic_private(&self.path(CLIPBOARD_FILE), &bytes)
     }
 }
 
@@ -374,6 +425,53 @@ mod tests {
         let custom = Settings { exclusions: vec!["x".into()], quit_timeout_ms: 3000, ..Default::default() };
         s.save_settings(&custom).unwrap();
         assert_eq!(s.load_settings().unwrap(), custom);
+    }
+
+    #[test]
+    fn settings_from_older_version_keep_values_and_new_features_stay_off() {
+        let (_d, s) = storage();
+        fs::create_dir_all(s.dir()).unwrap();
+        fs::write(
+            s.path(SETTINGS_FILE),
+            br#"{"exclusions":["x"],"quit_timeout_ms":3000,"welcome_seen":true,"selected_preset":"kerja"}"#,
+        )
+        .unwrap();
+        let loaded = s.load_settings().unwrap();
+        assert_eq!((loaded.exclusions, loaded.quit_timeout_ms), (vec!["x".to_string()], 3000));
+        assert!(!loaded.scroll.enabled && !loaded.clipboard.enabled);
+    }
+
+    fn clip(text: &str) -> Clip {
+        Clip { id: 1, text: text.into(), copied_at: 5, source: Some("Figma".into()), pinned: true }
+    }
+
+    #[test]
+    fn clips_round_trip_and_empty_history_removes_the_file() {
+        let (_d, s) = storage();
+        assert!(s.load_clips().unwrap().is_empty());
+        s.save_clips(vec![clip("halo")]).unwrap();
+        assert_eq!(s.load_clips().unwrap(), vec![clip("halo")]);
+        s.save_clips(Vec::new()).unwrap();
+        assert!(!s.path(CLIPBOARD_FILE).exists());
+        s.save_clips(Vec::new()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clipboard_file_is_readable_only_by_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_d, s) = storage();
+        s.save_clips(vec![clip("halo")]).unwrap();
+        let mode = fs::metadata(s.path(CLIPBOARD_FILE)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn broken_clipboard_file_starts_empty() {
+        let (_d, s) = storage();
+        fs::create_dir_all(s.dir()).unwrap();
+        fs::write(s.path(CLIPBOARD_FILE), b"rusak").unwrap();
+        assert!(s.load_clips().unwrap().is_empty());
     }
 
     #[test]

@@ -15,12 +15,14 @@ export default defineConfig({
   build: {
     target: "safari16",
     sourcemap: false,
-    // Tiga jendela: panel (index.html), Pengaturan (settings.html), dan popover Tambah app (picker.html).
+    // Empat jendela: panel (index.html), Pengaturan (settings.html), popover Tambah app
+    // (picker.html), dan riwayat clipboard (clipboard.html).
     rollupOptions: {
       input: {
         panel: resolve(__dirname, "index.html"),
         settings: resolve(__dirname, "settings.html"),
         picker: resolve(__dirname, "picker.html"),
+        clipboard: resolve(__dirname, "clipboard.html"),
       },
     },
   },

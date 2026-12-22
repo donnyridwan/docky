@@ -7,10 +7,11 @@ import { Menu } from "../components/Menu";
 import { PresetTabs } from "../components/PresetTabs";
 import { useInstalledApps, usePresets, useSettings, useUpdateStatus } from "../hooks";
 import appIcon from "../assets/app-icon.png";
+import { ClipboardPane, ScrollPane } from "./FeaturePanes";
 import { PresetEditor } from "./PresetEditor";
 import "./settings.css";
 
-type Tab = "presets" | "exclusions" | "general";
+type Tab = "presets" | "exclusions" | "scroll" | "clipboard" | "general";
 
 type Installed = ReturnType<typeof useInstalledApps>;
 
@@ -31,6 +32,8 @@ export function SettingsWindow() {
   const nav: [Tab, string, IconName, number | null][] = [
     ["presets", "Preset", "layers", presets.presets.length],
     ["exclusions", "Pengecualian", "error", settings.settings?.exclusions.length ?? null],
+    ["scroll", "Scroll", "scroll", null],
+    ["clipboard", "Clipboard", "clipboard", null],
     ["general", "Umum", "gear", null],
   ];
 
@@ -58,6 +61,8 @@ export function SettingsWindow() {
       <main className="content" ref={setContent}>
         {tab === "presets" && <PresetsPane installed={installed} {...presets} settingsHook={settings} container={content} />}
         {tab === "exclusions" && <ExclusionsPane installed={installed} settingsHook={settings} container={content} />}
+        {tab === "scroll" && <ScrollPane settingsHook={settings} />}
+        {tab === "clipboard" && <ClipboardPane installed={installed} settingsHook={settings} container={content} />}
         {tab === "general" && <GeneralPane status={status} presetCount={presets.presets.length} settingsHook={settings} />}
       </main>
     </div>

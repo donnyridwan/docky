@@ -17,7 +17,7 @@ use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
 const DOCK_BUNDLE_ID: &str = "com.apple.dock";
 
-fn run_open(args: &[&str]) -> Result<(), String> {
+pub(super) fn run_open(args: &[&str]) -> Result<(), String> {
     let out = Command::new("/usr/bin/open").args(args).output().map_err(|e| e.to_string())?;
     if out.status.success() {
         Ok(())

@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::clipboard::ClipboardSettings;
+use crate::scroll::ScrollSettings;
+
 /// Bundle ID Finder. Finder tidak pernah ditutup oleh Docky.
 pub const FINDER_BUNDLE_ID: &str = "com.apple.finder";
 
@@ -123,6 +126,10 @@ pub struct Settings {
     pub welcome_seen: bool,
     /// Preset yang terakhir dipilih di panel.
     pub selected_preset: Option<String>,
+    /// Balik arah scroll.
+    pub scroll: ScrollSettings,
+    /// Riwayat clipboard.
+    pub clipboard: ClipboardSettings,
 }
 
 impl Default for Settings {
@@ -132,6 +139,8 @@ impl Default for Settings {
             quit_timeout_ms: 5_000,
             welcome_seen: false,
             selected_preset: None,
+            scroll: ScrollSettings::default(),
+            clipboard: ClipboardSettings::default(),
         }
     }
 }

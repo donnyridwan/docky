@@ -1,5 +1,6 @@
 //! Docky: panel mengambang di tengah layar, ikon menu bar, dan jendela Pengaturan.
 
+mod clipboard;
 mod platform;
 mod updater;
 
@@ -10,6 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
+use docky_core::clipboard::ClipboardAccess;
+use docky_core::scroll::{InputPane, ScrollStatus};
 use docky_core::{
     Engine, EngineError, InstalledApp, LoadedPresets, Preset, Progress, RunSummary, Settings, Storage,
     UndoSummary,
@@ -22,7 +25,8 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewU
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 
-use platform::{SystemApps, SystemDock};
+use clipboard::ClipboardService;
+use platform::{ScrollReverser, SystemApps, SystemDock};
 use updater::{UpdateState, UpdateStatus};
 
 const PANEL: &str = "panel";
@@ -154,7 +158,15 @@ fn save_settings(app: AppHandle, state: tauri::State<'_, AppState>, settings: Se
     settings.quit_timeout_ms = settings.quit_timeout_ms.clamp(1_000, 30_000);
     settings.exclusions.sort();
     settings.exclusions.dedup();
+    settings.clipboard.normalize();
+    let before = state.engine.storage.load_settings()?;
     state.engine.storage.save_settings(&settings)?;
+    if before.scroll != settings.scroll {
+        app.state::<ScrollReverser>().set(settings.scroll);
+    }
+    if before.clipboard != settings.clipboard {
+        app.state::<ClipboardService>().apply(&settings.clipboard);
+    }
     let _ = app.emit("settings-changed", &settings);
     Ok(settings)
 }
@@ -220,6 +232,39 @@ fn app_status(app: AppHandle, state: tauri::State<'_, AppState>) -> Status {
         has_backup: storage.has_dock_backup(),
         data_dir: storage.dir().display().to_string(),
     }
+}
+
+/// Keadaan balik arah scroll dan clipboard, dibaca berkala oleh Pengaturan
+/// karena izin bisa berubah kapan saja di Pengaturan macOS.
+#[derive(Serialize)]
+struct FeatureStatus {
+    scroll: ScrollStatus,
+    /// Nama bagian Pengaturan macOS untuk izin scroll di versi ini.
+    input_pane: InputPane,
+    clipboard: ClipboardAccess,
+    clips: usize,
+    shortcut_failed: bool,
+}
+
+#[tauri::command]
+fn feature_status(scroll: tauri::State<'_, ScrollReverser>, clips: tauri::State<'_, ClipboardService>) -> FeatureStatus {
+    FeatureStatus {
+        scroll: scroll.status(),
+        input_pane: platform::input_pane(),
+        clipboard: clips.access(),
+        clips: clips.len(),
+        shortcut_failed: clips.shortcut_failed(),
+    }
+}
+
+#[tauri::command]
+fn request_scroll_permission() {
+    platform::request_input_permission();
+}
+
+#[tauri::command]
+fn open_clipboard_permission() {
+    platform::open_clipboard_permission();
 }
 
 /// Atur tinggi panel sesuai isinya. Panel yang belum diseret tetap di tengah
@@ -521,6 +566,8 @@ fn data_dir(app: &AppHandle) -> PathBuf {
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let history = MenuItem::with_id(app, "clipboard", "Riwayat clipboard…", false, None::<&str>)?;
+    app.state::<ClipboardService>().set_tray_item(history.clone());
     let settings = MenuItem::with_id(app, "settings", "Pengaturan…", true, None::<&str>)?;
     let original = MenuItem::with_id(app, "original", "Dock asli", true, None::<&str>)?;
     let update = MenuItem::with_id(app, "update", "Periksa update", true, None::<&str>)?;
@@ -528,7 +575,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "Keluar Docky", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&settings, &original, &sep, &update, &sep2, &quit])?;
+    let menu = Menu::with_items(app, &[&history, &settings, &original, &sep, &update, &sep2, &quit])?;
 
     TrayIconBuilder::with_id("docky")
         .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?)
@@ -537,6 +584,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
+            "clipboard" => clipboard::open(app),
             "settings" => {
                 let _ = show_settings(app);
             }
@@ -576,6 +624,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(UpdateState::default())
         .setup(|app| {
             // Tanpa ikon di dock: Docky hanya muncul di menu bar.
@@ -590,6 +639,9 @@ pub fn run() {
             if let Err(e) = engine.ensure_dock_backup() {
                 eprintln!("Docky: cadangan dock belum bisa dibuat: {e}");
             }
+            let settings = engine.storage.load_settings().unwrap_or_default();
+            app.manage(ClipboardService::start(handle.clone(), engine.storage.clone()));
+            app.manage(ScrollReverser::start());
             app.manage(AppState {
                 engine: Arc::new(engine),
                 icons: Mutex::new(HashMap::new()),
@@ -613,6 +665,9 @@ pub fn run() {
             }
 
             build_tray(&handle)?;
+            // Keduanya mati sampai pengguna menyalakannya di Pengaturan.
+            handle.state::<ScrollReverser>().set(settings.scroll);
+            handle.state::<ClipboardService>().apply(&settings.clipboard);
             // Docky hanya terhubung ke internet untuk mengecek update.
             updater::spawn_background_checks(handle.clone());
 
@@ -651,6 +706,17 @@ pub fn run() {
             update_status,
             check_update,
             install_update,
+            feature_status,
+            request_scroll_permission,
+            open_clipboard_permission,
+            clipboard::open_clipboard,
+            clipboard::clipboard_ready,
+            clipboard::hide_clipboard,
+            clipboard::clipboard_search,
+            clipboard::clipboard_use,
+            clipboard::clipboard_toggle_pin,
+            clipboard::clipboard_remove,
+            clipboard::clipboard_clear,
         ])
         .build(tauri::generate_context!())
         .expect("Docky gagal dijalankan")

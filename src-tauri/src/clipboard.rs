@@ -1,0 +1,343 @@
+//! Riwayat clipboard: memantau salinan baru, menyimpannya, dan jendela kecil
+//! untuk mencari dan memakainya lagi. Aturan apa yang boleh dicatat ada di
+//! `docky_core::clipboard`.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, Thread};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use docky_core::clipboard::{may_record, ClipHistory, ClipView, ClipboardAccess, ClipboardSettings};
+use docky_core::Storage;
+use tauri::menu::MenuItem;
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, Wry};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+use crate::platform::{FrontApp, SystemPasteboard};
+use crate::{position_panel, CmdError, CmdResult};
+
+pub const WINDOW: &str = "clipboard";
+const WIDTH: f64 = 440.0;
+const HEIGHT: f64 = 480.0;
+
+/// macOS tidak memberi tahu saat clipboard berubah, jadi nomor perubahannya dicek berkala.
+const POLL_EVERY: Duration = Duration::from_millis(500);
+const RETRY_ACCESS_EVERY: Duration = Duration::from_secs(2);
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+struct Inner {
+    app: AppHandle,
+    storage: Storage,
+    settings: Mutex<ClipboardSettings>,
+    history: Mutex<ClipHistory>,
+    access: Mutex<ClipboardAccess>,
+    /// Satu pembaca/penulis clipboard dalam satu waktu.
+    pasteboard: Mutex<()>,
+    shortcut_failed: AtomicBool,
+    /// App yang di depan sebelum jendela riwayat dibuka, untuk mengembalikan fokus.
+    previous: Mutex<Option<FrontApp>>,
+    tray_item: Mutex<Option<MenuItem<Wry>>>,
+}
+
+pub struct ClipboardService {
+    inner: Arc<Inner>,
+    monitor: Thread,
+}
+
+impl ClipboardService {
+    /// Mulai layanan. Selama fitur mati, clipboard tidak pernah dibaca.
+    pub fn start(app: AppHandle, storage: Storage) -> Self {
+        let clips = storage.load_clips().unwrap_or_else(|e| {
+            eprintln!("Docky: riwayat clipboard tidak bisa dibaca: {e}");
+            Vec::new()
+        });
+        let inner = Arc::new(Inner {
+            app,
+            storage,
+            settings: Mutex::new(ClipboardSettings::default()),
+            history: Mutex::new(ClipHistory::from_clips(clips)),
+            access: Mutex::new(ClipboardAccess::NotAsked),
+            pasteboard: Mutex::new(()),
+            shortcut_failed: AtomicBool::new(false),
+            previous: Mutex::new(None),
+            tray_item: Mutex::new(None),
+        });
+        let worker = inner.clone();
+        let handle = thread::Builder::new()
+            .name("docky-clipboard".into())
+            .spawn(move || monitor(worker))
+            .expect("thread clipboard");
+        ClipboardService { inner, monitor: handle.thread().clone() }
+    }
+
+    /// Terapkan pengaturan: hidup/mati, jumlah, simpan ke disk, dan shortcut.
+    pub fn apply(&self, settings: &ClipboardSettings) {
+        let previous = std::mem::replace(&mut *self.inner.settings.lock().unwrap(), settings.clone());
+        if previous != *settings {
+            self.inner.history.lock().unwrap().trim(settings.max_items);
+            self.inner.save();
+            self.inner.changed();
+        }
+        self.register_shortcut(settings);
+        if let Some(item) = self.inner.tray_item.lock().unwrap().as_ref() {
+            let _ = item.set_enabled(settings.enabled);
+        }
+        if !settings.enabled {
+            hide(&self.inner.app, false);
+        }
+        self.monitor.unpark();
+    }
+
+    fn register_shortcut(&self, settings: &ClipboardSettings) {
+        let shortcuts = self.inner.app.global_shortcut();
+        let _ = shortcuts.unregister_all();
+        let wanted = settings.shortcut.as_deref().filter(|_| settings.enabled);
+        let failed = wanted.is_some_and(|s| {
+            shortcuts
+                .on_shortcut(s, |app, _, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        toggle(app);
+                    }
+                })
+                .inspect_err(|e| eprintln!("Docky: shortcut {s} tidak bisa dipakai: {e}"))
+                .is_err()
+        });
+        self.inner.shortcut_failed.store(failed, Ordering::Relaxed);
+    }
+
+    pub fn set_tray_item(&self, item: MenuItem<Wry>) {
+        *self.inner.tray_item.lock().unwrap() = Some(item);
+    }
+
+    pub fn access(&self) -> ClipboardAccess {
+        *self.inner.access.lock().unwrap()
+    }
+
+    pub fn shortcut_failed(&self) -> bool {
+        self.inner.shortcut_failed.load(Ordering::Relaxed)
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner.history.lock().unwrap().len()
+    }
+}
+
+impl Inner {
+    /// Tulis yang memang harus ada di disk (lihat `ClipHistory::to_save`).
+    fn save(&self) {
+        let persist = self.settings.lock().unwrap().persist;
+        // Kunci riwayat dipegang selama menulis, supaya dua penulisan tidak bersilangan.
+        let history = self.history.lock().unwrap();
+        if let Err(e) = self.storage.save_clips(history.to_save(persist)) {
+            eprintln!("Docky: riwayat clipboard tidak tersimpan: {e}");
+        }
+    }
+
+    fn changed(&self) {
+        let _ = self.app.emit("clipboard-changed", ());
+    }
+}
+
+fn monitor(inner: Arc<Inner>) {
+    // `None`: isi clipboard sekarang belum diketahui. Yang disalin sebelum fitur
+    // dinyalakan atau sebelum izin diberikan tidak ikut dicatat.
+    let mut seen: Option<isize> = None;
+    let mut probed = false;
+    loop {
+        let settings = inner.settings.lock().unwrap().clone();
+        if !settings.enabled {
+            seen = None;
+            thread::park();
+            continue;
+        }
+        let pasteboard = SystemPasteboard::general();
+        let mut access = pasteboard.access();
+        if access == ClipboardAccess::NotAsked && !probed {
+            // Baca sekali lalu buang, supaya pertanyaan izin dari macOS (kalau ada)
+            // muncul saat pengguna baru menyalakan fitur, bukan di tengah kerja.
+            probed = true;
+            let _guard = inner.pasteboard.lock().unwrap();
+            let _ = pasteboard.text();
+            access = pasteboard.access();
+        }
+        *inner.access.lock().unwrap() = access;
+        if !access.can_read() {
+            seen = None;
+            thread::park_timeout(RETRY_ACCESS_EVERY);
+            continue;
+        }
+        if record_new(&inner, &pasteboard, &settings, &mut seen) {
+            if settings.persist {
+                inner.save();
+            }
+            inner.changed();
+        }
+        thread::park_timeout(POLL_EVERY);
+    }
+}
+
+/// Catat isi clipboard kalau berganti sejak pengecekan terakhir. `true` kalau ada yang dicatat.
+fn record_new(
+    inner: &Inner,
+    pasteboard: &SystemPasteboard,
+    settings: &ClipboardSettings,
+    seen: &mut Option<isize>,
+) -> bool {
+    let _guard = inner.pasteboard.lock().unwrap();
+    let count = pasteboard.change_count();
+    let before = seen.replace(count);
+    if before.is_none() || before == Some(count) {
+        return false;
+    }
+    let source = FrontApp::current();
+    let source_id = source.as_ref().and_then(FrontApp::bundle_id);
+    // Tipe datanya dulu: isi yang ditandai rahasia tidak pernah dibaca.
+    if !may_record(&pasteboard.types(), source_id.as_deref(), settings) {
+        return false;
+    }
+    let text = pasteboard.text();
+    if pasteboard.change_count() != count {
+        // Berganti saat dibaca: teks ini bisa jadi bukan milik tipe yang tadi dicek.
+        *seen = before;
+        return false;
+    }
+    let Some(text) = text else { return false };
+    let name = source.and_then(|s| s.name());
+    inner.history.lock().unwrap().record(text, name, now(), settings.max_items)
+}
+
+// ---- Jendela riwayat ----------------------------------------------------
+
+/// Buka riwayat, atau tutup kalau sedang terbuka.
+pub fn toggle(app: &AppHandle) {
+    match app.get_webview_window(WINDOW) {
+        Some(win) if win.is_visible().unwrap_or(false) => hide(app, true),
+        _ => open(app),
+    }
+}
+
+/// Buka riwayat. Halamannya memuat isi dulu, lalu memanggil `clipboard_ready`.
+pub fn open(app: &AppHandle) {
+    let service = app.state::<ClipboardService>();
+    if !service.inner.settings.lock().unwrap().enabled {
+        return;
+    }
+    *service.inner.previous.lock().unwrap() = FrontApp::current().filter(|a| !a.is_docky());
+    if app.get_webview_window(WINDOW).is_some() {
+        let _ = app.emit_to(WINDOW, "clipboard-open", ());
+        return;
+    }
+    let built = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("clipboard.html".into()))
+        .title("Riwayat clipboard")
+        .inner_size(WIDTH, HEIGHT)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        // Tampil di Space tempat pengguna sedang bekerja.
+        .visible_on_all_workspaces(true)
+        .skip_taskbar(true)
+        .visible(false)
+        .accept_first_mouse(true)
+        .theme(Some(tauri::Theme::Light))
+        .build();
+    match built {
+        Ok(win) => {
+            let handle = app.clone();
+            win.on_window_event(move |event| {
+                // Klik di luar menutup riwayat; fokus dibiarkan di tempat yang diklik.
+                if let tauri::WindowEvent::Focused(false) = event {
+                    hide(&handle, false);
+                }
+            });
+        }
+        Err(e) => eprintln!("Docky: jendela riwayat clipboard tidak bisa dibuka: {e}"),
+    }
+}
+
+fn hide(app: &AppHandle, restore_focus: bool) {
+    // Diambil sebelum jendela disembunyikan: kehilangan fokus memanggil fungsi ini lagi.
+    let previous = app.state::<ClipboardService>().inner.previous.lock().unwrap().take();
+    if let Some(win) = app.get_webview_window(WINDOW) {
+        if win.is_visible().unwrap_or(false) {
+            let _ = win.hide();
+        }
+    }
+    if let (true, Some(previous)) = (restore_focus, previous) {
+        previous.activate();
+    }
+}
+
+// ---- Perintah Tauri -----------------------------------------------------
+
+#[tauri::command]
+pub fn open_clipboard(app: AppHandle) {
+    open(&app);
+}
+
+/// Isi jendela sudah siap: letakkan di tengah layar tempat kursor, lalu tampilkan.
+#[tauri::command]
+pub fn clipboard_ready(app: AppHandle) -> CmdResult<()> {
+    if let Some(win) = app.get_webview_window(WINDOW) {
+        position_panel(&win)?;
+        win.show()?;
+        win.set_focus()?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn hide_clipboard(app: AppHandle) {
+    hide(&app, true);
+}
+
+#[tauri::command]
+pub fn clipboard_search(state: tauri::State<'_, ClipboardService>, query: String) -> Vec<ClipView> {
+    state.inner.history.lock().unwrap().search(&query)
+}
+
+/// Salin lagi teks dari riwayat, tutup jendela, dan kembali ke app sebelumnya.
+#[tauri::command(async)]
+pub fn clipboard_use(app: AppHandle, state: tauri::State<'_, ClipboardService>, id: u64) -> CmdResult<()> {
+    let inner = &state.inner;
+    let text = inner.history.lock().unwrap().get(id).map(|c| c.text.clone());
+    let text = text.ok_or_else(|| CmdError("Salinan ini sudah tidak ada di riwayat.".into()))?;
+    let written = {
+        let _guard = inner.pasteboard.lock().unwrap();
+        SystemPasteboard::general().write_text(&text)
+    };
+    if !written {
+        return Err(CmdError("Teks tidak bisa disalin ke clipboard.".into()));
+    }
+    inner.history.lock().unwrap().touch(id, now());
+    inner.save();
+    let handle = app.clone();
+    app.run_on_main_thread(move || hide(&handle, true))?;
+    Ok(())
+}
+
+fn edit(state: &ClipboardService, change: impl FnOnce(&mut ClipHistory, usize)) {
+    let max_items = state.inner.settings.lock().unwrap().max_items;
+    change(&mut state.inner.history.lock().unwrap(), max_items);
+    state.inner.save();
+    state.inner.changed();
+}
+
+#[tauri::command(async)]
+pub fn clipboard_toggle_pin(state: tauri::State<'_, ClipboardService>, id: u64) {
+    edit(&state, |h, max| h.toggle_pin(id, max));
+}
+
+#[tauri::command(async)]
+pub fn clipboard_remove(state: tauri::State<'_, ClipboardService>, id: u64) {
+    edit(&state, |h, _| h.remove(id));
+}
+
+/// Hapus riwayat; yang disematkan tetap ada.
+#[tauri::command(async)]
+pub fn clipboard_clear(state: tauri::State<'_, ClipboardService>) {
+    edit(&state, |h, _| h.clear_unpinned());
+}

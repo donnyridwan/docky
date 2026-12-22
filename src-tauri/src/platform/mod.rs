@@ -4,10 +4,20 @@
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
+mod pasteboard;
+#[cfg(target_os = "macos")]
+mod scroll;
+#[cfg(target_os = "macos")]
 pub use macos::{icon_png, MacApps as SystemApps, MacDock as SystemDock};
+#[cfg(target_os = "macos")]
+pub use pasteboard::{open_clipboard_permission, FrontApp, SystemPasteboard};
+#[cfg(target_os = "macos")]
+pub use scroll::{input_pane, request_input_permission, ScrollReverser};
 
 #[cfg(not(target_os = "macos"))]
 mod unsupported {
+    use docky_core::clipboard::ClipboardAccess;
+    use docky_core::scroll::{InputPane, ScrollSettings, ScrollStatus};
     use docky_core::{AppController, DockManager, RunningApp};
 
     const MSG: &str = "Docky hanya berjalan di macOS.";
@@ -49,6 +59,62 @@ mod unsupported {
 
     pub fn icon_png(_: &str, _: isize) -> Option<Vec<u8>> {
         None
+    }
+
+    pub struct ScrollReverser;
+    impl ScrollReverser {
+        pub fn start() -> Self {
+            ScrollReverser
+        }
+        pub fn set(&self, _: ScrollSettings) {}
+        pub fn status(&self) -> ScrollStatus {
+            ScrollStatus::Off
+        }
+    }
+
+    pub fn input_pane() -> InputPane {
+        InputPane::Accessibility
+    }
+    pub fn request_input_permission() {}
+    pub fn open_clipboard_permission() {}
+
+    pub struct FrontApp;
+    impl FrontApp {
+        pub fn current() -> Option<Self> {
+            None
+        }
+        pub fn bundle_id(&self) -> Option<String> {
+            None
+        }
+        pub fn name(&self) -> Option<String> {
+            None
+        }
+        pub fn is_docky(&self) -> bool {
+            false
+        }
+        pub fn activate(&self) {}
+    }
+
+    pub struct SystemPasteboard;
+    impl SystemPasteboard {
+        pub fn general() -> Self {
+            SystemPasteboard
+        }
+        pub fn access(&self) -> ClipboardAccess {
+            ClipboardAccess::Denied
+        }
+        pub fn change_count(&self) -> isize {
+            0
+        }
+        pub fn types(&self) -> Vec<String> {
+            Vec::new()
+        }
+        pub fn text(&self) -> Option<String> {
+            None
+        }
+        pub fn write_text(&self, _: &str) -> bool {
+            false
+        }
     }
 }
 #[cfg(not(target_os = "macos"))]

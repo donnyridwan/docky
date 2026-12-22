@@ -4,6 +4,7 @@ import arrow from "../assets/icons/arrow.svg";
 import bolt from "../assets/icons/bolt.svg";
 import check from "../assets/icons/check.svg";
 import chevron from "../assets/icons/chevron.svg";
+import clipboard from "../assets/icons/clipboard.svg";
 import close from "../assets/icons/close.svg";
 import collapse from "../assets/icons/collapse.svg";
 import dock from "../assets/icons/dock.svg";
@@ -14,9 +15,11 @@ import grip from "../assets/icons/grip.svg";
 import info from "../assets/icons/info.svg";
 import layers from "../assets/icons/layers.svg";
 import menu from "../assets/icons/menu.svg";
+import pin from "../assets/icons/pin.svg";
 import play from "../assets/icons/play.svg";
 import plus from "../assets/icons/plus.svg";
 import refresh from "../assets/icons/refresh.svg";
+import scroll from "../assets/icons/scroll.svg";
 import search from "../assets/icons/search.svg";
 import sliders from "../assets/icons/sliders.svg";
 import success from "../assets/icons/success.svg";
@@ -25,8 +28,8 @@ import undo from "../assets/icons/undo.svg";
 import warning from "../assets/icons/warning.svg";
 
 const ICONS = {
-  arrow, bolt, check, chevron, close, collapse, dock, ellipsis, error, gear, grip, info, layers,
-  menu, play, plus, refresh, search, sliders, success, trash, undo, warning,
+  arrow, bolt, check, chevron, clipboard, close, collapse, dock, ellipsis, error, gear, grip, info, layers,
+  menu, pin, play, plus, refresh, scroll, search, sliders, success, trash, undo, warning,
 } as const;
 
 export type IconName = keyof typeof ICONS;

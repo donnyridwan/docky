@@ -1,0 +1,172 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, errorMessage, on, type ClipView } from "../api";
+import { Icon } from "../components/Icon";
+import "./clipboard.css";
+
+/** "baru saja", "6 menit lalu", "3 jam lalu", "2 hari lalu". */
+function ago(seconds: number, now = Date.now() / 1000): string {
+  const m = Math.floor((now - seconds) / 60);
+  if (m < 1) return "baru saja";
+  if (m < 60) return `${m} menit lalu`;
+  if (m < 60 * 24) return `${Math.floor(m / 60)} jam lalu`;
+  return `${Math.floor(m / (60 * 24))} hari lalu`;
+}
+
+const HEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+
+/** Jendela riwayat clipboard: cari, pilih dengan panah dan Return, lalu tempel dengan ⌘V. */
+export function ClipboardWindow() {
+  const [query, setQuery] = useState("");
+  const [clips, setClips] = useState<ClipView[] | null>(null);
+  const [hi, setHi] = useState(0);
+  const [confirm, setConfirm] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const queryRef = useRef("");
+  queryRef.current = query;
+
+  const load = useCallback(async (q: string) => {
+    const list = await api.clipboardSearch(q);
+    // Jawaban untuk ketikan sebelumnya diabaikan.
+    if (queryRef.current === q) setClips(list);
+  }, []);
+
+  // Dibuka: kosongkan pencarian, muat isi terbaru, baru minta jendela ditampilkan.
+  const opened = useCallback(async () => {
+    setQuery("");
+    queryRef.current = "";
+    setHi(0);
+    setConfirm(false);
+    setError(null);
+    await load("").catch((e) => setError(errorMessage(e)));
+    if (listRef.current) listRef.current.scrollTop = 0;
+    await api.clipboardReady().catch(() => {});
+    inputRef.current?.focus();
+  }, [load]);
+
+  useEffect(() => {
+    opened();
+    return on("clipboard-open", opened);
+  }, [opened]);
+
+  useEffect(() => on("clipboard-changed", () => load(queryRef.current).catch(() => {})), [load]);
+
+  useEffect(() => {
+    listRef.current?.querySelector(".hl")?.scrollIntoView({ block: "nearest" });
+  }, [hi]);
+
+  const list = clips ?? [];
+  const at = Math.min(hi, list.length - 1);
+
+  const search = (q: string) => {
+    setQuery(q);
+    queryRef.current = q;
+    setHi(0);
+    load(q).catch((e) => setError(errorMessage(e)));
+  };
+
+  const use = (clip: ClipView) => {
+    setError(null);
+    api.clipboardUse(clip.id).catch((e) => setError(errorMessage(e)));
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      api.hideClipboard();
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setHi(Math.min(list.length - 1, at + 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setHi(Math.max(0, at - 1));
+    } else if (e.key === "Enter" && e.target === inputRef.current && !e.nativeEvent.isComposing && list[at]) {
+      e.preventDefault();
+      use(list[at]);
+    }
+  };
+
+  return (
+    <div className="clip-window" onKeyDown={onKeyDown}>
+      <div className="search-field clip-search">
+        <Icon name="search" size={14} />
+        <input
+          ref={inputRef}
+          value={query}
+          placeholder="Cari di riwayat clipboard"
+          aria-label="Cari di riwayat clipboard"
+          spellCheck={false}
+          onChange={(e) => search(e.target.value)}
+        />
+      </div>
+
+      <ul className="clip-list" ref={listRef}>
+        {list.map((c, i) => (
+          <li key={c.id} className={i === at ? "hl" : ""} onMouseEnter={() => setHi(i)}>
+            <button className="clip-main" onClick={() => use(c)}>
+              <span className="clip-text">
+                {HEX.test(c.preview.trim()) && <i className="clip-color" style={{ background: c.preview.trim() }} />}
+                {c.preview}
+              </span>
+              <span className="clip-meta">
+                {[c.source, ago(c.copied_at), c.chars > 300 ? `${c.chars.toLocaleString("id-ID")} karakter` : null]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </span>
+            </button>
+            <button
+              className={`clip-action${c.pinned ? " on" : ""}`}
+              aria-pressed={c.pinned}
+              aria-label={c.pinned ? "Lepas sematan" : "Sematkan"}
+              title={c.pinned ? "Lepas sematan" : "Sematkan"}
+              onClick={() => api.clipboardTogglePin(c.id)}
+            >
+              <Icon name="pin" size={14} />
+            </button>
+            <button className="clip-action" aria-label="Hapus dari riwayat" title="Hapus dari riwayat" onClick={() => api.clipboardRemove(c.id)}>
+              <Icon name="close" size={14} />
+            </button>
+          </li>
+        ))}
+        {clips !== null && list.length === 0 && (
+          <li className="clip-empty">
+            {query.trim() ? "Tidak ada yang cocok." : "Belum ada riwayat. Teks yang kamu salin mulai sekarang muncul di sini."}
+          </li>
+        )}
+      </ul>
+
+      <div className="clip-foot">
+        {error ? (
+          <span className="error">{error}</span>
+        ) : confirm ? (
+          <>
+            <span>Hapus semua yang tidak disematkan?</span>
+            <span className="spacer" />
+            <button className="capsule small" onClick={() => setConfirm(false)}>
+              Batal
+            </button>
+            <button
+              className="capsule small danger"
+              onClick={() => {
+                setConfirm(false);
+                api.clipboardClear();
+                inputRef.current?.focus();
+              }}
+            >
+              Hapus
+            </button>
+          </>
+        ) : (
+          <>
+            <span className="subtle">Return untuk salin, lalu tempel dengan ⌘V</span>
+            <span className="spacer" />
+            <button className="capsule small plain" disabled={!list.some((c) => !c.pinned)} onClick={() => setConfirm(true)}>
+              Hapus riwayat…
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -37,7 +37,50 @@ export interface Settings {
   quit_timeout_ms: number;
   welcome_seen: boolean;
   selected_preset: string | null;
+  scroll: ScrollSettings;
+  clipboard: ClipboardSettings;
 }
+
+export interface ScrollSettings {
+  enabled: boolean;
+  mouse: boolean;
+  trackpad: boolean;
+  vertical: boolean;
+  horizontal: boolean;
+}
+
+export interface ClipboardSettings {
+  enabled: boolean;
+  max_items: number;
+  persist: boolean;
+  shortcut: string | null;
+  ignored_apps: string[];
+}
+
+/** Satu baris riwayat clipboard; `preview` hanya potongan awal teksnya. */
+export interface ClipView {
+  id: number;
+  preview: string;
+  chars: number;
+  copied_at: number;
+  source: string | null;
+  pinned: boolean;
+}
+
+export interface FeatureStatus {
+  scroll: "off" | "active" | "needs_permission" | "blocked";
+  input_pane: "accessibility" | "device_control" | "protection_override";
+  clipboard: "allowed" | "not_asked" | "asks" | "denied";
+  clips: number;
+  shortcut_failed: boolean;
+}
+
+/** Shortcut yang bisa dipilih, sama dengan SHORTCUTS di clipboard.rs. */
+export const SHORTCUTS: { value: string; label: string }[] = [
+  { value: "Control+Command+V", label: "⌃⌘V" },
+  { value: "Shift+Command+V", label: "⇧⌘V" },
+  { value: "Control+Option+V", label: "⌃⌥V" },
+];
 
 export type Step = "snapshot" | "close_apps" | "wait_for_quit" | "replace_dock" | "open_apps";
 
@@ -180,6 +223,17 @@ export const api = {
   updateStatus: () => call<UpdateStatus>("update_status"),
   checkUpdate: () => call<UpdateStatus>("check_update"),
   installUpdate: () => call<void>("install_update"),
+  featureStatus: () => call<FeatureStatus>("feature_status"),
+  requestScrollPermission: () => call<void>("request_scroll_permission"),
+  openClipboardPermission: () => call<void>("open_clipboard_permission"),
+  openClipboard: () => call<void>("open_clipboard"),
+  clipboardReady: () => call<void>("clipboard_ready"),
+  hideClipboard: () => call<void>("hide_clipboard"),
+  clipboardSearch: (query: string) => call<ClipView[]>("clipboard_search", { query }),
+  clipboardUse: (id: number) => call<void>("clipboard_use", { id }),
+  clipboardTogglePin: (id: number) => call<void>("clipboard_toggle_pin", { id }),
+  clipboardRemove: (id: number) => call<void>("clipboard_remove", { id }),
+  clipboardClear: () => call<void>("clipboard_clear"),
 };
 
 export function on<T>(event: string, handler: (payload: T) => void): () => void {
@@ -258,7 +312,36 @@ let demoSettings: Settings = {
   quit_timeout_ms: 5000,
   welcome_seen: new URLSearchParams(location.search).get("welcome") !== "1",
   selected_preset: "kerja",
+  scroll: { enabled: false, mouse: true, trackpad: false, vertical: true, horizontal: true },
+  clipboard: {
+    enabled: false,
+    max_items: 100,
+    persist: false,
+    shortcut: "Control+Command+V",
+    ignored_apps: ["com.1password.1password", "com.apple.Passwords", "com.bitwarden.desktop"],
+  },
 };
+
+// `?izin=scroll` dan `?izin=clipboard` menampilkan keadaan "izin belum ada" untuk pratinjau.
+const demoMissing = new URLSearchParams(location.search).get("izin");
+const minutesAgo = (m: number) => Math.floor(Date.now() / 1000) - m * 60;
+let demoClips: ClipView[] = (
+  [
+    ["Jl. Asia Afrika No. 8, Bandung", 2880, "Notes", true],
+    ["#0088FF", 1, "Figma", false],
+    ["Rapat dipindah ke jam 2 siang ya, link-nya tetap sama.", 6, "Slack", false],
+    ["https://v2.tauri.app/start/", 24, "Safari", false],
+    ["npm run typecheck\nnpm run build\ncargo test", 75, "Visual Studio Code", false],
+    ["Halo,\n\nTerima kasih sudah mengirim revisinya. Kami cek dulu dan kabari paling lambat besok sore supaya bisa langsung lanjut ke tahap berikutnya.", 190, "Mail", false],
+  ] as [string, number, string, boolean][]
+).map(([preview, ago, source, pinned], i) => ({
+  id: i + 1,
+  preview,
+  chars: preview.length,
+  copied_at: minutesAgo(ago),
+  source,
+  pinned,
+}));
 
 let demoCanUndo = false;
 // `?update=1` menampilkan keadaan "update siap" untuk pratinjau.
@@ -356,6 +439,29 @@ async function mock(cmd: string, args: Record<string, unknown> = {}): Promise<un
       return demoUpdate;
     case "install_update":
       return undefined;
+    case "feature_status":
+      return {
+        scroll: !demoSettings.scroll.enabled ? "off" : demoMissing === "scroll" ? "needs_permission" : "active",
+        input_pane: "protection_override",
+        clipboard: demoMissing === "clipboard" ? "asks" : "allowed",
+        clips: demoClips.length,
+        shortcut_failed: false,
+      } satisfies FeatureStatus;
+    case "clipboard_search": {
+      const words = String(args.query).toLowerCase().split(/\s+/).filter(Boolean);
+      return demoClips
+        .filter((c) => words.every((w) => `${c.preview} ${c.source}`.toLowerCase().includes(w)))
+        .sort((a, b) => Number(b.pinned) - Number(a.pinned));
+    }
+    case "clipboard_toggle_pin":
+      demoClips = demoClips.map((c) => (c.id === args.id ? { ...c, pinned: !c.pinned } : c));
+      return mockEmit("clipboard-changed", null);
+    case "clipboard_remove":
+      demoClips = demoClips.filter((c) => c.id !== args.id);
+      return mockEmit("clipboard-changed", null);
+    case "clipboard_clear":
+      demoClips = demoClips.filter((c) => c.pinned);
+      return mockEmit("clipboard-changed", null);
     case "show_picker":
       return (args.width as number) / 2;
     case "pick_app":

@@ -1,11 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Izin untuk panel, jendela Pengaturan, dan popover Tambah app Docky.",
+  "description": "Izin untuk panel, jendela Pengaturan, popover Tambah app, dan riwayat clipboard Docky.",
   "windows": [
     "panel",
     "settings",
-    "picker"
+    "picker",
+    "clipboard"
   ],
   "permissions": [
     "core:default",
