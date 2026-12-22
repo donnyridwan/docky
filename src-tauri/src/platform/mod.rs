@@ -100,6 +100,13 @@ mod unsupported {
         pub fn activate(&self) {}
     }
 
+    pub struct RawImage;
+    impl RawImage {
+        pub fn into_png(self) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
     pub struct SystemPasteboard;
     impl SystemPasteboard {
         pub fn general() -> Self {
@@ -120,7 +127,7 @@ mod unsupported {
         pub fn write_text(&self, _: &str) -> bool {
             false
         }
-        pub fn image_png(&self) -> Option<Vec<u8>> {
+        pub fn image(&self) -> Option<RawImage> {
             None
         }
         pub fn write_image(&self, _: &[u8]) -> bool {

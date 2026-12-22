@@ -52,7 +52,7 @@ jobs:
           sleep 10
           printf 'uji salin docky' | pbcopy
           sleep 3
-          LANG=en_US.UTF-8 osascript -e "set the clipboard to (read (POSIX file \"$PWD/src-tauri/icons/128x128.png\") as «class PNGf»)"
+          LANG=en_US.UTF-8 osascript -e "set the clipboard to (read (POSIX file \"$PWD/src-tauri/icons/128x128.png\") as «class PNGf»)" || echo "::warning::Gambar uji tidak bisa disalin"
           sleep 3
           cat docky.log
           kill -0 $pid

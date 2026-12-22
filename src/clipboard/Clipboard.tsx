@@ -31,10 +31,12 @@ function Thumbnail({ id, size: [width, height] }: { id: number; size: [number, n
         if (!wanted) {
           wanted = api.clipboardThumbnail(id).catch(() => null);
           thumbnails.set(id, wanted);
+          // Yang gagal boleh dicoba lagi saat riwayat dibuka berikutnya.
+          wanted.then((s) => s === null && thumbnails.delete(id));
         }
         wanted.then((s) => !cancelled && setSrc(s));
       },
-      { rootMargin: "200px" },
+      { root: ref.current?.closest(".clip-list"), rootMargin: "200px" },
     );
     if (ref.current) observer.observe(ref.current);
     return () => {

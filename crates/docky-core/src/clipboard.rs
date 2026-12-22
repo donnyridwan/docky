@@ -136,12 +136,14 @@ pub fn image_fits(width: u64, height: u64) -> bool {
 }
 
 /// Clipboard bisa berisi teks dan gambar sekaligus. Yang dicatat gambarnya kalau
-/// tidak ada teks, atau teksnya hanya alamat gambar itu (Salin Gambar di browser).
-/// Sel spreadsheet dan file dari Finder juga membawa gambar, tapi teksnya yang berguna.
-pub fn prefers_image(text: Option<&str>) -> bool {
+/// tidak ada teks, atau teksnya hanya alamat gambar itu (Salin Gambar di browser,
+/// yang juga membawa tipe URL). Sel spreadsheet dan file dari Finder juga membawa
+/// gambar, tapi teksnya yang berguna, termasuk sel yang isinya alamat web.
+pub fn prefers_image(text: Option<&str>, types: &[String]) -> bool {
     let text = text.unwrap_or_default().trim();
     let is_address = ["http://", "https://", "file://", "data:"].iter().any(|p| text.starts_with(p));
-    text.is_empty() || (is_address && !text.contains(char::is_whitespace))
+    let has_url_type = types.iter().any(|t| t == "public.url" || t == "public.file-url");
+    text.is_empty() || (has_url_type && is_address && !text.contains(char::is_whitespace))
 }
 
 /// Gambar di riwayat. Isinya di memori; di disk sebagai file sendiri, bukan di clipboard.json.
@@ -289,16 +291,18 @@ impl ClipHistory {
     pub fn trim(&mut self, max_items: usize) {
         let size = |c: &Clip| c.image.as_ref().map_or(0, |i| i.png.len());
         let mut unpinned = 0;
+        let mut kept_image = false;
         let mut image_bytes: usize = self.clips.iter().filter(|c| c.pinned).map(size).sum();
         self.clips.retain(|c| {
             if c.pinned {
                 return true;
             }
             let bytes = size(c);
-            // Yang baru saja disalin selalu ada, walaupun yang disematkan sudah penuh.
-            if bytes > 0 && unpinned > 0 && image_bytes + bytes > MAX_IMAGES_TOTAL_BYTES {
+            // Gambar terbaru selalu ada, walaupun yang disematkan sudah memenuhi batas.
+            if bytes > 0 && kept_image && image_bytes + bytes > MAX_IMAGES_TOTAL_BYTES {
                 return false;
             }
+            kept_image |= bytes > 0;
             unpinned += 1;
             image_bytes += bytes;
             unpinned <= max_items
@@ -313,7 +317,7 @@ impl ClipHistory {
     /// Hasil pencarian (tanpa membedakan huruf besar-kecil): yang disematkan
     /// dulu, lalu terbaru di atas. Semua kata yang diketik harus ada.
     pub fn search(&self, query: &str) -> Vec<ClipView> {
-        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        let words: Vec<String> = query.replace('×', "x").split_whitespace().map(str::to_lowercase).collect();
         let mut found: Vec<&Clip> = self
             .clips
             .iter()
@@ -322,7 +326,7 @@ impl ClipHistory {
                     return true;
                 }
                 let text = match &c.image {
-                    Some(i) => format!("gambar {}x{}", i.width, i.height),
+                    Some(i) => format!("gambar {0}x{1} {0} x {1}", i.width, i.height),
                     None => c.text.to_lowercase(),
                 };
                 let source = c.source.as_deref().unwrap_or_default().to_lowercase();
@@ -495,6 +499,7 @@ mod tests {
         assert_eq!((v.image, v.preview.as_str(), v.source.as_deref()), (Some((1440, 900)), "", Some("CleanShot X")));
         assert_eq!(h.search("gambar").len(), 1);
         assert_eq!(h.search("1440x900 cleanshot").len(), 1);
+        assert_eq!(h.search("Gambar 1440 × 900").len(), 1);
     }
 
     #[test]
@@ -533,7 +538,8 @@ mod tests {
             h.toggle_pin(newest, 100);
         }
         h.record_image(png(10, 10, 9, MAX_IMAGE_BYTES), None, 9, 100);
-        assert_eq!(h.len(), 6);
+        h.record("teks sesudahnya".into(), None, 10, 100);
+        assert_eq!(h.len(), 7);
     }
 
     #[test]
@@ -549,12 +555,16 @@ mod tests {
 
     #[test]
     fn image_wins_only_without_useful_text() {
-        assert!(prefers_image(None));
-        assert!(prefers_image(Some(" \n")));
-        assert!(prefers_image(Some("https://contoh.com/foto.png")));
-        assert!(!prefers_image(Some("Laporan Q4\t1200")));
-        assert!(!prefers_image(Some("foto liburan.png")));
-        assert!(!prefers_image(Some("https://a.com dan https://b.com")));
+        let browser = types(&["public.url", "public.tiff", "public.utf8-plain-text"]);
+        let sheet = types(&["public.tiff", "public.utf8-plain-text"]);
+        assert!(prefers_image(None, &sheet));
+        assert!(prefers_image(Some(" \n"), &sheet));
+        assert!(prefers_image(Some("https://contoh.com/foto.png"), &browser));
+        assert!(!prefers_image(Some("https://a.com dan https://b.com"), &browser));
+        assert!(!prefers_image(Some("Laporan Q4\t1200"), &sheet));
+        assert!(!prefers_image(Some("https://contoh.com/produk"), &sheet), "alamat di sel spreadsheet");
+        // File dari Finder: teksnya nama file.
+        assert!(!prefers_image(Some("foto liburan.png"), &types(&["public.file-url", "public.tiff"])));
     }
 
     #[test]

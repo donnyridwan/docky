@@ -56,22 +56,15 @@ impl SystemPasteboard {
         autoreleasepool(|_| self.0.stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string()))
     }
 
-    /// Gambar di clipboard sebagai PNG. Format lain (TIFF, JPEG) diubah ke PNG.
-    pub fn image_png(&self) -> Option<Vec<u8>> {
+    /// Ambil data gambar apa adanya. Pengubahan ke PNG terpisah (`RawImage::into_png`)
+    /// karena bisa lama, dan clipboard bisa berganti selama itu.
+    pub fn image(&self) -> Option<RawImage> {
         autoreleasepool(|_| {
             if let Some(png) = self.0.dataForType(unsafe { NSPasteboardTypePNG }) {
-                return (png.len() <= MAX_IMAGE_BYTES).then(|| png.to_vec());
+                return (png.len() <= MAX_IMAGE_BYTES).then(|| RawImage::Png(png.to_vec()));
             }
             let data = OTHER_IMAGE_TYPES.iter().find_map(|t| self.0.dataForType(&NSString::from_str(t)))?;
-            if data.len() > MAX_SOURCE_BYTES {
-                return None;
-            }
-            let rep = NSBitmapImageRep::imageRepWithData(&data)?;
-            if !image_fits(rep.pixelsWide().max(0) as u64, rep.pixelsHigh().max(0) as u64) {
-                return None;
-            }
-            let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }?;
-            (png.len() <= MAX_IMAGE_BYTES).then(|| png.to_vec())
+            (data.len() <= MAX_SOURCE_BYTES).then(|| RawImage::Other(data.to_vec()))
         })
     }
 
@@ -92,6 +85,30 @@ impl SystemPasteboard {
             let ok = self.0.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
             self.0.setString_forType(&NSString::from_str(""), &NSString::from_str(DOCKY_TYPE));
             ok
+        })
+    }
+}
+
+/// Data gambar dari clipboard.
+pub enum RawImage {
+    Png(Vec<u8>),
+    /// TIFF atau JPEG.
+    Other(Vec<u8>),
+}
+
+impl RawImage {
+    pub fn into_png(self) -> Option<Vec<u8>> {
+        let data = match self {
+            RawImage::Png(png) => return Some(png),
+            RawImage::Other(data) => data,
+        };
+        autoreleasepool(|_| {
+            let rep = NSBitmapImageRep::imageRepWithData(&NSData::from_vec(data))?;
+            if !image_fits(rep.pixelsWide().max(0) as u64, rep.pixelsHigh().max(0) as u64) {
+                return None;
+            }
+            let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }?;
+            (png.len() <= MAX_IMAGE_BYTES).then(|| png.to_vec())
         })
     }
 }
@@ -176,9 +193,9 @@ mod tests {
     #[test]
     fn image_round_trip_keeps_the_png_and_marker() {
         let p = temporary();
-        assert_eq!(p.image_png(), None);
+        assert!(p.image().is_none());
         assert!(p.write_image(ICON));
-        assert_eq!(p.image_png().as_deref(), Some(ICON));
+        assert_eq!(p.image().unwrap().into_png().as_deref(), Some(ICON));
         let on = ClipboardSettings { enabled: true, ..Default::default() };
         assert!(!may_record(&p.types(), &[], &on), "tulisan Docky sendiri tidak dicatat lagi");
         release(p);
@@ -191,7 +208,7 @@ mod tests {
         let tiff = rep.TIFFRepresentation().unwrap();
         p.0.clearContents();
         p.0.setData_forType(Some(&tiff), &NSString::from_str("public.tiff"));
-        assert_eq!(png_size(&p.image_png().unwrap()), Some((128, 128)));
+        assert_eq!(png_size(&p.image().unwrap().into_png().unwrap()), Some((128, 128)));
         release(p);
     }
 

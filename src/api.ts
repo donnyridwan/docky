@@ -456,9 +456,9 @@ async function mock(cmd: string, args: Record<string, unknown> = {}): Promise<un
         shortcut_failed: false,
       } satisfies FeatureStatus;
     case "clipboard_search": {
-      const words = String(args.query).toLowerCase().split(/\s+/).filter(Boolean);
+      const words = String(args.query).replace("×", "x").toLowerCase().split(/\s+/).filter(Boolean);
       return demoClips
-        .filter((c) => words.every((w) => `${c.image ? `gambar ${c.image.join("x")}` : c.preview} ${c.source}`.toLowerCase().includes(w)))
+        .filter((c) => words.every((w) => `${c.image ? `gambar ${c.image.join("x")} ${c.image.join(" x ")}` : c.preview} ${c.source}`.toLowerCase().includes(w)))
         .sort((a, b) => Number(b.pinned) - Number(a.pinned));
     }
     case "clipboard_thumbnail":

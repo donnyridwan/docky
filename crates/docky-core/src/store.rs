@@ -333,20 +333,27 @@ impl Storage {
     }
 
     /// Simpan riwayat clipboard. Yang tidak ada di `clips` dihapus dari disk,
-    /// termasuk file gambarnya.
-    pub fn save_clips(&self, clips: Vec<Clip>) -> Result<(), StoreError> {
+    /// termasuk file gambarnya. Gambar yang gagal ditulis (misalnya disk penuh)
+    /// dilewati supaya sisanya, termasuk penghapusan, tetap tersimpan; galat
+    /// pertama dikembalikan di akhir.
+    pub fn save_clips(&self, mut clips: Vec<Clip>) -> Result<(), StoreError> {
         // Gambar dulu, supaya clipboard.json tidak pernah menyebut file yang belum ada.
         let dir = self.path(CLIPBOARD_IMAGES_DIR);
-        let images: Vec<_> = clips.iter().filter_map(|c| c.image.as_ref()).collect();
-        for image in &images {
+        let mut result = Ok(());
+        clips.retain(|c| {
+            let Some(image) = &c.image else { return true };
             let path = dir.join(&image.file);
-            if !path.exists() {
-                write_atomic_private(&path, &image.png)?;
+            if path.exists() {
+                return true;
             }
-        }
-        let keep: Vec<String> = images.iter().map(|i| i.file.clone()).collect();
+            let written = write_atomic_private(&path, &image.png);
+            let ok = written.is_ok();
+            result = std::mem::replace(&mut result, Ok(())).and(written);
+            ok
+        });
+        let keep: Vec<String> = clips.iter().filter_map(|c| c.image.as_ref()).map(|i| i.file.clone()).collect();
         self.write_clip_list(clips)?;
-        self.remove_other_images(&dir, &keep)
+        result.and(self.remove_other_images(&dir, &keep))
     }
 
     fn remove_other_images(&self, dir: &Path, keep: &[String]) -> Result<(), StoreError> {
@@ -355,16 +362,22 @@ impl Storage {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(io_err(dir, e)),
         };
-        for entry in entries {
-            let entry = entry.map_err(|e| io_err(dir, e))?;
-            if !keep.iter().any(|k| entry.file_name() == k.as_str()) {
-                fs::remove_file(entry.path()).map_err(|e| io_err(&entry.path(), e))?;
+        // Satu file yang gagal dihapus tidak menghentikan penghapusan yang lain.
+        let mut result = Ok(());
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() || keep.iter().any(|k| entry.file_name() == k.as_str()) {
+                continue;
+            }
+            if let Err(e) = fs::remove_file(&path) {
+                result = Err(io_err(&path, e));
             }
         }
         if keep.is_empty() {
-            fs::remove_dir(dir).map_err(|e| io_err(dir, e))?;
+            // Gagal hanya kalau masih ada isi lain; itu bukan urusan Docky.
+            let _ = fs::remove_dir(dir);
         }
-        Ok(())
+        result
     }
 
     fn write_clip_list(&self, clips: Vec<Clip>) -> Result<(), StoreError> {
@@ -522,6 +535,26 @@ mod tests {
         s.save_clips(vec![a]).unwrap();
         s.save_clips(Vec::new()).unwrap();
         assert!(!dir.exists() && !s.path(CLIPBOARD_FILE).exists());
+    }
+
+    #[test]
+    fn unwritable_image_does_not_block_the_rest() {
+        let (_d, s) = storage();
+        fs::create_dir_all(s.dir()).unwrap();
+        // Folder gambar tidak bisa dibuat karena namanya sudah dipakai file.
+        fs::write(s.path(CLIPBOARD_IMAGES_DIR), b"").unwrap();
+        assert!(s.save_clips(vec![image_clip(1, "5-1.png"), clip("halo")]).is_err());
+        assert_eq!(s.load_clips().unwrap(), vec![clip("halo")]);
+    }
+
+    #[test]
+    fn stray_folder_does_not_stop_image_cleanup() {
+        let (_d, s) = storage();
+        s.save_clips(vec![image_clip(1, "5-1.png")]).unwrap();
+        let dir = s.path(CLIPBOARD_IMAGES_DIR);
+        fs::create_dir(dir.join("0-asing")).unwrap();
+        s.save_clips(Vec::new()).unwrap();
+        assert!(!dir.join("5-1.png").exists() && dir.join("0-asing").exists());
     }
 
     #[test]

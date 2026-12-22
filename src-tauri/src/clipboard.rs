@@ -213,17 +213,18 @@ fn record_new(
     }
     thread::sleep(SETTLE);
 
-    let _guard = inner.pasteboard.lock().unwrap();
+    let guard = inner.pasteboard.lock().unwrap();
     let count = pasteboard.change_count();
     *seen = Some(count);
     let candidates = [earlier, front];
     let sources: Vec<String> = candidates.iter().flatten().filter_map(FrontApp::bundle_id).collect();
     // Tipe datanya dulu: isi yang ditandai rahasia tidak pernah dibaca.
-    if !may_record(&pasteboard.types(), &sources, settings) {
+    let types = pasteboard.types();
+    if !may_record(&types, &sources, settings) {
         return false;
     }
     let text = pasteboard.text();
-    let image = if prefers_image(text.as_deref()) { pasteboard.image_png() } else { None };
+    let image = if prefers_image(text.as_deref(), &types) { pasteboard.image() } else { None };
     if pasteboard.change_count() != count {
         // Berganti saat dibaca: isi ini bisa jadi bukan milik tipe yang tadi dicek.
         *seen = before;
@@ -233,6 +234,8 @@ fn record_new(
     if !may_record(&pasteboard.types(), &sources, settings) {
         return false;
     }
+    drop(guard);
+    let image = image.and_then(|i| i.into_png());
     let name = candidates.into_iter().flatten().next().and_then(|s| s.name());
     let mut history = inner.history.lock().unwrap();
     match (image, text) {
