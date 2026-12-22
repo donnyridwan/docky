@@ -50,7 +50,7 @@ function Thumbnail({ id, size: [width, height] }: { id: number; size: [number, n
   return <span className="clip-image" ref={ref} style={style}>{src && <img src={src} alt="" />}</span>;
 }
 
-/** Jendela riwayat clipboard: cari, pilih dengan panah dan Return, lalu tempel dengan ⌘V. */
+/** Jendela riwayat clipboard: cari, pilih dengan panah, lalu Return atau klik untuk menempel. */
 export function ClipboardWindow() {
   const [query, setQuery] = useState("");
   /** Hasil pencarian beserta kata kuncinya, karena bisa tertinggal dari yang sedang diketik. */
@@ -58,6 +58,9 @@ export function ClipboardWindow() {
   const [hi, setHi] = useState(0);
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [canPaste, setCanPaste] = useState(true);
+  /** Satu salinan per pembukaan: klik dua kali atau Return berulang tidak menempel dua kali. */
+  const using = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const queryRef = useRef("");
@@ -84,9 +87,11 @@ export function ClipboardWindow() {
     setConfirm(false);
     setError(null);
     pointer.current = null;
-    await load("").catch((e) => {
-      setError(errorMessage(e));
-    });
+    using.current = false;
+    await Promise.all([
+      load("").catch((e) => setError(errorMessage(e))),
+      api.clipboardCanPaste().then(setCanPaste).catch(() => setCanPaste(false)),
+    ]);
     if (listRef.current) listRef.current.scrollTop = 0;
     await api.clipboardReady().catch(() => {});
     inputRef.current?.focus();
@@ -114,8 +119,13 @@ export function ClipboardWindow() {
   };
 
   const use = (clip: ClipView) => {
+    if (using.current) return;
+    using.current = true;
     setError(null);
-    api.clipboardUse(clip.id).catch((e) => setError(errorMessage(e)));
+    api.clipboardUse(clip.id).catch((e) => {
+      using.current = false;
+      setError(errorMessage(e));
+    });
   };
 
   /** Return tepat setelah mengetik: tunggu hasil untuk kata yang sekarang, jangan pakai daftar lama. */
@@ -231,7 +241,12 @@ export function ClipboardWindow() {
           </>
         ) : (
           <>
-            <span className="subtle">Return untuk salin, lalu tempel dengan ⌘V</span>
+            <span className="subtle">{canPaste ? "Return untuk menempel" : "Return untuk salin, lalu ⌘V"}</span>
+            {!canPaste && (
+              <button className="capsule small plain" onClick={() => api.openSettings("clipboard")}>
+                Izinkan tempel…
+              </button>
+            )}
             <span className="spacer" />
             <button className="capsule small plain" disabled={!list.some((c) => !c.pinned)} onClick={() => setConfirm(true)}>
               Hapus riwayat…

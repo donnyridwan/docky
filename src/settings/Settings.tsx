@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, errorMessage, type InstalledApp, type Preset, type Settings, type Status, type UpdateStatus } from "../api";
+import { api, errorMessage, on, type InstalledApp, type Preset, type Settings, type Status, type UpdateStatus } from "../api";
 import { AddAppPopover } from "../components/AddAppPopover";
 import { AppTile } from "../components/AppTile";
 import { Icon, type IconName } from "../components/Icon";
@@ -11,13 +11,15 @@ import { ClipboardPane, ScrollPane } from "./FeaturePanes";
 import { PresetEditor } from "./PresetEditor";
 import "./settings.css";
 
-type Tab = "presets" | "exclusions" | "scroll" | "clipboard" | "general";
+const TABS = ["presets", "exclusions", "scroll", "clipboard", "general"] as const;
+type Tab = (typeof TABS)[number];
+const toTab = (name: string) => TABS.find((t) => t === name);
 
 type Installed = ReturnType<typeof useInstalledApps>;
 
 /** Jendela Pengaturan (Figma "Redesign Pengaturan · macOS 26", S1–S5). */
 export function SettingsWindow() {
-  const [tab, setTab] = useState<Tab>("presets");
+  const [tab, setTab] = useState<Tab>(toTab(location.hash.slice(1)) ?? "presets");
   const [status, setStatus] = useState<Status | null>(null);
   const installed = useInstalledApps();
   const presets = usePresets();
@@ -28,6 +30,8 @@ export function SettingsWindow() {
   useEffect(() => {
     api.status().then(setStatus).catch(() => {});
   }, []);
+
+  useEffect(() => on<string>("settings-tab", (name) => setTab((t) => toTab(name) ?? t)), []);
 
   const nav: [Tab, string, IconName, number | null][] = [
     ["presets", "Preset", "layers", presets.presets.length],

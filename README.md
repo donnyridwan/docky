@@ -80,8 +80,10 @@ tccutil reset Accessibility com.gandariastudio.docky
 
 ### Riwayat clipboard
 
-Pengaturan → **Clipboard** menyalakan pencatatan teks dan gambar yang disalin, termasuk tangkapan layar yang disalin ke clipboard. Buka riwayat dengan **⇧⌘V** (bisa diganti atau dimatikan; selama aktif, fungsi shortcut itu di app lain tidak jalan), dari menu ⋯, atau dari menu ikon menu bar. Ketik untuk mencari, pilih dengan panah, tekan Return: isinya tersalin dan fokus kembali ke app sebelumnya, tinggal tempel dengan ⌘V. Salinan bisa disematkan supaya tidak ikut terhapus.
+Pengaturan → **Clipboard** menyalakan pencatatan teks dan gambar yang disalin, termasuk tangkapan layar yang disalin ke clipboard. Buka riwayat dengan **⇧⌘V** (bisa diganti atau dimatikan; selama aktif, fungsi shortcut itu di app lain tidak jalan), dari menu ⋯, atau dari menu ikon menu bar. Ketik untuk mencari, pilih dengan panah, tekan Return atau klik: isinya langsung tertempel di app yang tadi dipakai. Salinan bisa disematkan supaya tidak ikut terhapus.
 
+- Menempel otomatis butuh izin yang sama dengan balik arah scroll (lihat tabel di atas), karena Docky mengirim ⌘V ke app itu. Tanpa izin, Return hanya menyalin dan mengembalikan fokus, tinggal tempel dengan ⌘V. Di macOS 27.3 atau lebih baru, **Choose Apps** juga cukup untuk menempel ke app yang dipilih. Seperti scroll, izinnya perlu diberikan ulang setelah update.
+- ⌘V hanya dikirim kalau app sebelumnya sudah benar-benar di depan dan clipboard masih berisi yang dipilih. Kalau tidak, isinya tetap tersalin tanpa ditempel.
 - Fitur ini mati sampai dinyalakan. Selama mati, clipboard tidak dibaca sama sekali.
 - Isi yang ditandai rahasia, sementara, atau buatan app ([nspasteboard.org](https://nspasteboard.org)) dilewati tanpa dibaca. Pengelola kata sandi umum juga diabaikan sejak awal; daftarnya bisa diubah. macOS tidak memberi tahu app mana yang menyalin, jadi Docky memakai app yang sedang atau baru saja di depan. Kata sandi yang disalin dari app yang tidak memberi tanda dan tidak ada di daftar itu tetap tercatat.
 - Riwayat hanya ada di memori dan hilang saat Docky ditutup, kecuali yang disematkan atau kalau **Simpan setelah Docky ditutup** dinyalakan. File-nya hanya bisa dibaca akunmu, tapi tidak dienkripsi.
@@ -90,7 +92,7 @@ Pengaturan → **Clipboard** menyalakan pencatatan teks dan gambar yang disalin,
 - Kalau yang disalin membawa teks dan gambar sekaligus (misalnya sel spreadsheet), yang dicatat teksnya, kecuali teksnya hanya alamat gambar itu. File yang disalin dari Finder tercatat namanya saja.
 - macOS 15.4 atau lebih baru bisa meminta izin membaca clipboard. Atur Docky ke pilihan yang selalu mengizinkan di Privacy & Security → **Paste from Other Apps**; kalau macOS masih bertanya setiap kali, Docky berhenti mencatat supaya dialognya tidak muncul terus.
 
-Di luar lingkup versi pertama: tab browser, desktop lain (Spaces), monitor kedua, posisi jendela, shortcut keyboard per preset, jadwal otomatis, Focus mode / Shortcuts, URL atau profil browser per preset, arah scroll per perangkat, file di riwayat clipboard, dan menempel otomatis.
+Di luar lingkup versi pertama: tab browser, desktop lain (Spaces), monitor kedua, posisi jendela, shortcut keyboard per preset, jadwal otomatis, Focus mode / Shortcuts, URL atau profil browser per preset, arah scroll per perangkat, dan file di riwayat clipboard.
 
 ## Pasang (beta)
 
@@ -172,7 +174,7 @@ npm install
 npm run tauri dev
 ```
 
-Tampilan juga bisa dikembangkan di browser biasa tanpa Mac: `npm run dev` lalu buka `http://localhost:1420` (panel), `http://localhost:1420/settings.html` (Pengaturan), atau `http://localhost:1420/clipboard.html` (riwayat clipboard). Tambahkan `?izin=scroll` atau `?izin=clipboard` di Pengaturan untuk melihat keadaan izin belum ada. Di luar Tauri, `src/api.ts` memakai data contoh.
+Tampilan juga bisa dikembangkan di browser biasa tanpa Mac: `npm run dev` lalu buka `http://localhost:1420` (panel), `http://localhost:1420/settings.html` (Pengaturan), atau `http://localhost:1420/clipboard.html` (riwayat clipboard). Tambahkan `?izin=scroll`, `?izin=clipboard`, atau `?izin=tempel` untuk melihat keadaan izin belum ada. Di luar Tauri, `src/api.ts` memakai data contoh.
 
 ### Struktur
 
@@ -191,7 +193,8 @@ src-tauri/             App Tauri
   src/lib.rs           Tauri command, ikon menu bar, jendela panel dan Pengaturan
   src/clipboard.rs     Pemantau clipboard, shortcut, dan jendela riwayat
   src/platform/        AppController (NSRunningApplication), DockManager, ikon app (NSWorkspace),
-                       event tap scroll (scroll.rs), NSPasteboard (pasteboard.rs)
+                       event tap scroll (scroll.rs), NSPasteboard (pasteboard.rs),
+                       menempel ke app lain (paste.rs)
 src/                   Tampilan React + TypeScript
   panel/               Panel mengambang (Figma "Docky UI" › eXPERIMENT › Panel Docky · K1)
   settings/            Jendela Pengaturan (Figma "Docky UI" › eXPERIMENT › Redesign Pengaturan, S1–S6)
@@ -204,7 +207,7 @@ Alur preset menyentuh macOS hanya lewat `AppController` dan `DockManager`. Kedua
 
 Isi dock dibaca dan ditulis lewat `defaults export` / `defaults import com.apple.dock` (isi yang sama dengan `~/Library/Preferences/com.apple.dock.plist`), supaya perubahan melewati `cfprefsd` dan tidak ditimpa cache preferensi, lalu Dock di-restart dengan `killall Dock`.
 
-Tauri command yang dipanggil tampilan: `scan_apps`, `list_presets`, `save_preset`, `delete_preset`, `preset_from_current`, `get_settings`, `save_settings`, `run_preset`, `undo_last`, `restore_original_dock`, `app_status`, `feature_status`, `request_scroll_permission`, `clipboard_search`, `clipboard_use`, `clipboard_toggle_pin`, `clipboard_remove`, `clipboard_clear`, serta perintah jendela (`resize_panel`, `hide_panel`, `open_settings`, `quit_app`). Progres `run_preset` dikirim lewat event `run-progress`, satu event per langkah.
+Tauri command yang dipanggil tampilan: `scan_apps`, `list_presets`, `save_preset`, `delete_preset`, `preset_from_current`, `get_settings`, `save_settings`, `run_preset`, `undo_last`, `restore_original_dock`, `app_status`, `feature_status`, `request_input_permission`, `clipboard_search`, `clipboard_can_paste`, `clipboard_use`, `clipboard_toggle_pin`, `clipboard_remove`, `clipboard_clear`, serta perintah jendela (`resize_panel`, `hide_panel`, `open_settings`, `quit_app`). Progres `run_preset` dikirim lewat event `run-progress`, satu event per langkah.
 
 ### Tes
 
@@ -234,7 +237,8 @@ Lakukan di akun pengguna macOS terpisah supaya dock kerja tetap aman, di macOS 1
 - [ ] Balik arah scroll: mouse terbalik, trackpad tidak, di Finder, Safari, dan Chrome; termasuk sesudah Mac tidur
 - [ ] Mencabut izin scroll saat fiturnya aktif: mouse dan keyboard tetap bisa dipakai
 - [ ] Memberi izin scroll di macOS 27.3+ lewat tombol + dan Override System Protections
-- [ ] Riwayat clipboard: shortcut, cari, Return, lalu ⌘V masuk ke app sebelumnya; juga di atas app layar penuh
+- [ ] Riwayat clipboard: shortcut, cari, lalu Return langsung menempel di app sebelumnya; juga di atas app layar penuh
+- [ ] Tanpa izin input: Return hanya menyalin, fokus kembali, dan ⌘V manual jalan
 - [ ] Tangkapan layar ke clipboard (⌃⇧⌘4) dan Salin Gambar dari Safari dan Chrome: muncul di riwayat dan bisa ditempel lagi di Figma dan Slack
 - [ ] Menyalin kata sandi dari pengelola kata sandi: tidak muncul di riwayat
 - [ ] Izin "Paste from Other Apps" ditolak: tidak ada dialog berulang, Pengaturan menampilkan caranya

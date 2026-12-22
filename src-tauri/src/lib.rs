@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
-use docky_core::clipboard::ClipboardAccess;
+use docky_core::clipboard::{ClipboardAccess, PasteAccess};
 use docky_core::scroll::{InputPane, ScrollStatus};
 use docky_core::{
     Engine, EngineError, InstalledApp, LoadedPresets, Preset, Progress, RunSummary, Settings, Storage,
@@ -239,9 +239,11 @@ fn app_status(app: AppHandle, state: tauri::State<'_, AppState>) -> Status {
 #[derive(Serialize)]
 struct FeatureStatus {
     scroll: ScrollStatus,
-    /// Nama bagian Pengaturan macOS untuk izin scroll di versi ini.
+    /// Nama bagian Pengaturan macOS untuk izin scroll dan menempel di versi ini.
     input_pane: InputPane,
     clipboard: ClipboardAccess,
+    /// Izin menempel otomatis di semua app.
+    can_paste: bool,
     clips: usize,
     shortcut_failed: bool,
 }
@@ -252,13 +254,14 @@ fn feature_status(scroll: tauri::State<'_, ScrollReverser>, clips: tauri::State<
         scroll: scroll.status(),
         input_pane: platform::input_pane(),
         clipboard: clips.access(),
+        can_paste: platform::paste_access(None) == PasteAccess::All,
         clips: clips.len(),
         shortcut_failed: clips.shortcut_failed(),
     }
 }
 
 #[tauri::command]
-fn request_scroll_permission() {
+fn request_input_permission() {
     platform::request_input_permission();
 }
 
@@ -402,9 +405,10 @@ fn set_picker_browsing(state: tauri::State<'_, AppState>, on: bool) {
     state.picker_browsing.store(on, Ordering::SeqCst);
 }
 
+/// `tab`: bagian yang langsung dibuka, misalnya "clipboard".
 #[tauri::command]
-fn open_settings(app: AppHandle) -> CmdResult<()> {
-    show_settings(&app)?;
+fn open_settings(app: AppHandle, tab: Option<String>) -> CmdResult<()> {
+    show_settings(&app, tab.as_deref())?;
     Ok(())
 }
 
@@ -516,18 +520,22 @@ fn toggle_panel(app: &AppHandle) {
 }
 
 /// Buka Pengaturan dan sembunyikan panel; saat Pengaturan ditutup, panel muncul lagi.
-fn show_settings(app: &AppHandle) -> tauri::Result<()> {
+fn show_settings(app: &AppHandle, tab: Option<&str>) -> tauri::Result<()> {
     hide_picker_window(app);
     if let Some(panel) = app.get_webview_window(PANEL) {
         let _ = panel.hide();
     }
     if let Some(win) = app.get_webview_window(SETTINGS) {
+        if let Some(tab) = tab {
+            app.emit_to(SETTINGS, "settings-tab", tab)?;
+        }
         win.show()?;
         win.set_focus()?;
         return Ok(());
     }
+    let page = tab.map_or("settings.html".to_string(), |t| format!("settings.html#{t}"));
     // Gaya macOS 26: bilah judul menyatu dengan isi, sidebar kaca (Figma S1–S6).
-    let builder = WebviewWindowBuilder::new(app, SETTINGS, WebviewUrl::App("settings.html".into()))
+    let builder = WebviewWindowBuilder::new(app, SETTINGS, WebviewUrl::App(page.into()))
         .title("Pengaturan Docky")
         .inner_size(880.0, 760.0)
         .min_inner_size(780.0, 600.0)
@@ -586,7 +594,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "clipboard" => clipboard::open(app),
             "settings" => {
-                let _ = show_settings(app);
+                let _ = show_settings(app, None);
             }
             "original" => {
                 // Minta konfirmasi di panel sebelum memulihkan.
@@ -707,13 +715,14 @@ pub fn run() {
             check_update,
             install_update,
             feature_status,
-            request_scroll_permission,
+            request_input_permission,
             open_clipboard_permission,
             clipboard::open_clipboard,
             clipboard::clipboard_ready,
             clipboard::hide_clipboard,
             clipboard::clipboard_search,
             clipboard::clipboard_thumbnail,
+            clipboard::clipboard_can_paste,
             clipboard::clipboard_use,
             clipboard::clipboard_toggle_pin,
             clipboard::clipboard_remove,

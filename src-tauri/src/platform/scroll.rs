@@ -4,7 +4,7 @@
 //! ketikan atau klik. Tap yang bisa mengubah event butuh izin pengguna; nama izin
 //! itu berubah di macOS 27 (lihat `InputPane`).
 
-use std::ffi::{c_char, c_void};
+use std::ffi::{c_char, c_void, CStr};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -39,8 +39,22 @@ extern "C" {
     fn AXIsProcessTrustedWithOptions(options: Option<&CFDictionary>) -> u8;
 }
 
-fn is_trusted() -> bool {
+pub(super) fn is_trusted() -> bool {
     unsafe { AXIsProcessTrusted() != 0 }
+}
+
+pub(super) fn trusted_with(options: &CFDictionary) -> bool {
+    unsafe { AXIsProcessTrustedWithOptions(Some(options)) != 0 }
+}
+
+/// Alamat fungsi atau konstanta sistem yang mungkin tidak ada di versi macOS ini.
+pub(super) fn symbol(name: &CStr) -> Option<NonNull<c_void>> {
+    extern "C" {
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+    /// `RTLD_DEFAULT` di macOS.
+    const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+    NonNull::new(unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) })
 }
 
 /// Nama izin yang harus dicari pengguna di macOS ini.
@@ -57,7 +71,7 @@ pub fn request_input_permission() {
         unsafe {
             if let Some(yes) = kCFBooleanTrue {
                 let options = CFDictionary::<CFString, CFBoolean>::from_slices(&[kAXTrustedCheckOptionPrompt], &[yes]);
-                AXIsProcessTrustedWithOptions(Some(options.as_opaque()));
+                trusted_with(options.as_opaque());
             }
         }
     }
@@ -266,11 +280,8 @@ mod hid {
     pub const SCROLL_Y: u32 = (TYPE_SCROLL << 16) | 1;
 
     extern "C" {
-        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
         fn CFRelease(cf: *const c_void);
     }
-    /// `RTLD_DEFAULT` di macOS.
-    const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
 
     struct Api {
         copy: unsafe extern "C" fn(*const CGEvent) -> *mut c_void,
@@ -281,10 +292,7 @@ mod hid {
     fn api() -> Option<&'static Api> {
         static API: OnceLock<Option<Api>> = OnceLock::new();
         API.get_or_init(|| unsafe {
-            let find = |name: &std::ffi::CStr| {
-                let p = dlsym(RTLD_DEFAULT, name.as_ptr());
-                (!p.is_null()).then_some(p)
-            };
+            let find = |name| symbol(name).map(NonNull::as_ptr);
             let copy = find(c"CGEventCopyIOHIDEvent")?;
             let get = find(c"IOHIDEventGetFloatValue")?;
             let set = find(c"IOHIDEventSetFloatValue")?;

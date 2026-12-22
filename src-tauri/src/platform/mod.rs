@@ -4,11 +4,15 @@
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
+mod paste;
+#[cfg(target_os = "macos")]
 mod pasteboard;
 #[cfg(target_os = "macos")]
 mod scroll;
 #[cfg(target_os = "macos")]
 pub use macos::{icon_png, thumbnail_png, MacApps as SystemApps, MacDock as SystemDock};
+#[cfg(target_os = "macos")]
+pub use paste::{keys_released, paste_access, send_paste};
 #[cfg(target_os = "macos")]
 pub use pasteboard::{open_clipboard_permission, FrontApp, SystemPasteboard};
 #[cfg(target_os = "macos")]
@@ -16,7 +20,7 @@ pub use scroll::{input_pane, request_input_permission, ScrollReverser};
 
 #[cfg(not(target_os = "macos"))]
 mod unsupported {
-    use docky_core::clipboard::ClipboardAccess;
+    use docky_core::clipboard::{ClipboardAccess, PasteAccess};
     use docky_core::scroll::{InputPane, ScrollSettings, ScrollStatus};
     use docky_core::{AppController, DockManager, RunningApp};
 
@@ -81,6 +85,13 @@ mod unsupported {
     }
     pub fn request_input_permission() {}
     pub fn open_clipboard_permission() {}
+    pub fn paste_access(_: Option<&FrontApp>) -> PasteAccess {
+        PasteAccess::Denied
+    }
+    pub fn keys_released() -> bool {
+        true
+    }
+    pub fn send_paste(_: &FrontApp, _: PasteAccess) {}
 
     #[derive(Clone)]
     pub struct FrontApp;
@@ -95,6 +106,9 @@ mod unsupported {
             None
         }
         pub fn is_docky(&self) -> bool {
+            false
+        }
+        pub fn is_front(&self) -> bool {
             false
         }
         pub fn activate(&self) {}

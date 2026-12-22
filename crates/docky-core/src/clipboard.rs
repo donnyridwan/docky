@@ -112,6 +112,30 @@ impl ClipboardAccess {
     }
 }
 
+/// Izin mengirim ⌘V ke app lain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PasteAccess {
+    Denied,
+    /// Hanya app yang sedang dituju (izin per app, macOS 27.3+).
+    ThisApp,
+    All,
+}
+
+impl PasteAccess {
+    /// `trusted`: ada izin, tapi mulai macOS 27.3 mungkin hanya untuk sebagian app.
+    /// `all_apps`: izin untuk semua app, `None` kalau macOS ini tidak membedakannya.
+    /// `this_app`: izin untuk app yang dituju.
+    pub fn from_checks(trusted: bool, all_apps: Option<bool>, this_app: bool) -> Self {
+        match (trusted, all_apps) {
+            (false, _) => PasteAccess::Denied,
+            (true, None | Some(true)) => PasteAccess::All,
+            (true, Some(false)) if this_app => PasteAccess::ThisApp,
+            (true, Some(false)) => PasteAccess::Denied,
+        }
+    }
+}
+
 /// Boleh dicatat? Ditentukan dari tipe data dan app sumber saja, sebelum isinya dibaca.
 ///
 /// `sources`: semua app yang mungkin jadi sumbernya. macOS tidak memberi tahu app
@@ -574,6 +598,19 @@ mod tests {
         assert!(!ClipboardAccess::from_raw(1).can_read());
         assert!(!ClipboardAccess::from_raw(3).can_read());
         assert!(!ClipboardAccess::from_raw(77).can_read());
+    }
+
+    #[test]
+    fn paste_access_with_and_without_per_app_permission() {
+        use PasteAccess::*;
+        // Sebelum macOS 27.3: satu izin untuk semua app.
+        assert_eq!(PasteAccess::from_checks(true, None, false), All);
+        assert_eq!(PasteAccess::from_checks(false, None, false), Denied);
+        // 27.3+: `trusted` benar begitu satu app saja diizinkan.
+        assert_eq!(PasteAccess::from_checks(true, Some(true), false), All);
+        assert_eq!(PasteAccess::from_checks(true, Some(false), true), ThisApp);
+        assert_eq!(PasteAccess::from_checks(true, Some(false), false), Denied);
+        assert_eq!(PasteAccess::from_checks(false, Some(true), true), Denied);
     }
 
     #[test]

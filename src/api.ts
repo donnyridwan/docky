@@ -73,6 +73,8 @@ export interface FeatureStatus {
   scroll: "off" | "active" | "needs_permission" | "blocked";
   input_pane: "accessibility" | "device_control" | "protection_override";
   clipboard: "allowed" | "not_asked" | "asks" | "denied";
+  /** Izin menempel otomatis di semua app. */
+  can_paste: boolean;
   clips: number;
   shortcut_failed: boolean;
 }
@@ -213,7 +215,8 @@ export const api = {
   startPanelDrag: () => call<void>("start_panel_drag"),
   resetPanelPosition: () => call<void>("reset_panel_position"),
   hidePanel: () => call<void>("hide_panel"),
-  openSettings: () => call<void>("open_settings"),
+  /** `tab`: bagian yang langsung dibuka, misalnya "clipboard". */
+  openSettings: (tab?: string) => call<void>("open_settings", { tab }),
   pickApp: () => call<InstalledApp | null>("pick_app"),
   openPicker: (presetId: string, x: number, y: number, width: number) =>
     call<void>("open_picker", { presetId, x, y, width }),
@@ -226,13 +229,15 @@ export const api = {
   checkUpdate: () => call<UpdateStatus>("check_update"),
   installUpdate: () => call<void>("install_update"),
   featureStatus: () => call<FeatureStatus>("feature_status"),
-  requestScrollPermission: () => call<void>("request_scroll_permission"),
+  requestInputPermission: () => call<void>("request_input_permission"),
   openClipboardPermission: () => call<void>("open_clipboard_permission"),
   openClipboard: () => call<void>("open_clipboard"),
   clipboardReady: () => call<void>("clipboard_ready"),
   hideClipboard: () => call<void>("hide_clipboard"),
   clipboardSearch: (query: string) => call<ClipView[]>("clipboard_search", { query }),
   clipboardThumbnail: (id: number) => call<string | null>("clipboard_thumbnail", { id }),
+  /** Return langsung menempel ke app sebelumnya, atau hanya menyalin karena izinnya belum ada. */
+  clipboardCanPaste: () => call<boolean>("clipboard_can_paste"),
   clipboardUse: (id: number) => call<void>("clipboard_use", { id }),
   clipboardTogglePin: (id: number) => call<void>("clipboard_toggle_pin", { id }),
   clipboardRemove: (id: number) => call<void>("clipboard_remove", { id }),
@@ -325,7 +330,7 @@ let demoSettings: Settings = {
   },
 };
 
-// `?izin=scroll` dan `?izin=clipboard` menampilkan keadaan "izin belum ada" untuk pratinjau.
+// `?izin=scroll`, `?izin=clipboard`, dan `?izin=tempel` menampilkan keadaan "izin belum ada" untuk pratinjau.
 const demoMissing = new URLSearchParams(location.search).get("izin");
 const minutesAgo = (m: number) => Math.floor(Date.now() / 1000) - m * 60;
 let demoClips: ClipView[] = (
@@ -452,6 +457,7 @@ async function mock(cmd: string, args: Record<string, unknown> = {}): Promise<un
         scroll: !demoSettings.scroll.enabled ? "off" : demoMissing === "scroll" ? "needs_permission" : "active",
         input_pane: "protection_override",
         clipboard: demoMissing === "clipboard" ? "asks" : "allowed",
+        can_paste: demoMissing !== "tempel",
         clips: demoClips.length,
         shortcut_failed: false,
       } satisfies FeatureStatus;
@@ -461,6 +467,8 @@ async function mock(cmd: string, args: Record<string, unknown> = {}): Promise<un
         .filter((c) => words.every((w) => `${c.image ? `gambar ${c.image.join("x")} ${c.image.join(" x ")}` : c.preview} ${c.source}`.toLowerCase().includes(w)))
         .sort((a, b) => Number(b.pinned) - Number(a.pinned));
     }
+    case "clipboard_can_paste":
+      return demoMissing !== "tempel";
     case "clipboard_thumbnail":
       return demoImage;
     case "clipboard_toggle_pin":

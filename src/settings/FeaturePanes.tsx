@@ -64,7 +64,7 @@ function PermissionBox({ title, steps, note, action }: { title: string; steps: R
   );
 }
 
-// ---- Scroll ------------------------------------------------------------
+// ---- Izin input (scroll dan menempel otomatis) --------------------------
 
 const PANE_NAME: Record<FeatureStatus["input_pane"], string> = {
   accessibility: "Accessibility",
@@ -72,7 +72,8 @@ const PANE_NAME: Record<FeatureStatus["input_pane"], string> = {
   protection_override: "System & App Protection Override",
 };
 
-function scrollSteps(pane: FeatureStatus["input_pane"]): React.ReactNode[] {
+/** `some`: cukup diizinkan untuk sebagian app (hanya ada di macOS 27.3+). */
+function inputSteps(pane: FeatureStatus["input_pane"], some: boolean): React.ReactNode[] {
   const where = (
     <>
       Buka <b>Privacy &amp; Security → {PANE_NAME[pane]}</b>.
@@ -84,12 +85,23 @@ function scrollSteps(pane: FeatureStatus["input_pane"]): React.ReactNode[] {
   return [
     where,
     "Klik + lalu pilih Docky.",
-    <>
-      Pilih <b>Override System Protections</b>. Pilihan “Choose Apps” tidak cukup untuk scroll.
-    </>,
-    "Setujui kelima peringatannya, lalu klik Allow.",
+    some ? (
+      <>
+        Pilih <b>Override System Protections</b> untuk semua app, atau <b>Choose Apps</b> untuk app tertentu saja.
+      </>
+    ) : (
+      <>
+        Pilih <b>Override System Protections</b>. Pilihan “Choose Apps” tidak cukup untuk scroll.
+      </>
+    ),
+    "Setujui peringatannya, lalu klik Allow.",
   ];
 }
+
+const READD =
+  "Kalau Docky sudah ada di daftar tapi tetap begini, hapus dengan tombol − lalu tambahkan lagi; ini bisa terjadi setelah Docky di-update.";
+
+// ---- Scroll ------------------------------------------------------------
 
 export function ScrollPane({ settingsHook: { settings, save } }: { settingsHook: SettingsHook }) {
   const status = useFeatureStatus();
@@ -127,9 +139,9 @@ export function ScrollPane({ settingsHook: { settings, save } }: { settingsHook:
           {missing && (
             <PermissionBox
               title={status.scroll === "blocked" ? "Izin yang diberikan belum cukup" : "Docky butuh izin dari macOS"}
-              steps={scrollSteps(status.input_pane)}
-              note="Peringatan macOS menyebut akses yang luas. Docky hanya menerima event scroll, tidak membaca ketikan atau isi layar. Kalau Docky sudah ada di daftar tapi tetap begini, hapus dengan tombol − lalu tambahkan lagi; ini bisa terjadi setelah Docky di-update."
-              action={() => api.requestScrollPermission()}
+              steps={inputSteps(status.input_pane, false)}
+              note={`Peringatan macOS menyebut akses yang luas. Docky hanya menerima event scroll, tidak membaca ketikan atau isi layar. ${READD}`}
+              action={() => api.requestInputPermission()}
             />
           )}
         </section>
@@ -238,6 +250,14 @@ export function ClipboardPane({
               ]}
               note="Sampai diizinkan, tidak ada yang dicatat."
               action={() => api.openClipboardPermission()}
+            />
+          )}
+          {c.enabled && !missing && status && !status.can_paste && (
+            <PermissionBox
+              title="Izinkan Docky menempel otomatis"
+              steps={inputSteps(status.input_pane, true)}
+              note={`Izinnya sama dengan izin untuk Scroll. Tanpa izin ini, Return hanya menyalin dan kamu menempel sendiri dengan ⌘V. Docky hanya mengirim ⌘V, tidak membaca ketikan atau isi layar. ${READD}`}
+              action={() => api.requestInputPermission()}
             />
           )}
         </section>

@@ -134,6 +134,15 @@ impl FrontApp {
         self.0 == NSRunningApplication::currentApplication()
     }
 
+    pub fn pid(&self) -> i32 {
+        self.0.processIdentifier()
+    }
+
+    /// App ini yang sekarang menerima ketikan.
+    pub fn is_front(&self) -> bool {
+        self.0.isActive() && FrontApp::current().is_some_and(|front| front.0 == self.0)
+    }
+
     /// Kembalikan fokus ke app ini.
     pub fn activate(&self) {
         if self.0.isTerminated() {

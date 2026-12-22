@@ -3,18 +3,18 @@
 //! `docky_core::clipboard`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, Thread};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
-use docky_core::clipboard::{may_record, prefers_image, ClipHistory, ClipView, ClipboardAccess, ClipboardSettings};
+use docky_core::clipboard::{may_record, prefers_image, ClipHistory, ClipView, ClipboardAccess, ClipboardSettings, PasteAccess};
 use docky_core::Storage;
 use tauri::menu::MenuItem;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, Wry};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
-use crate::platform::{thumbnail_png, FrontApp, SystemPasteboard};
+use crate::platform::{keys_released, paste_access, send_paste, thumbnail_png, FrontApp, SystemPasteboard};
 use crate::{position_panel, CmdError, CmdResult};
 
 pub const WINDOW: &str = "clipboard";
@@ -26,6 +26,11 @@ const POLL_EVERY: Duration = Duration::from_millis(500);
 const RETRY_ACCESS_EVERY: Duration = Duration::from_secs(2);
 /// Jeda setelah clipboard berubah, supaya app sumber selesai menulis isi dan penandanya.
 const SETTLE: Duration = Duration::from_millis(80);
+/// Batas menunggu tombol dilepas, lalu app tujuan benar-benar di depan. Lewat dari
+/// ini tidak ada yang ditempel; isinya tetap ada di clipboard.
+const PASTE_WAIT: Duration = Duration::from_secs(1);
+/// Jeda setelah app tujuan di depan, supaya jendelanya sempat menerima fokus lagi.
+const FOCUS_SETTLE: Duration = Duration::from_millis(60);
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -299,6 +304,14 @@ pub fn open(app: &AppHandle) {
 }
 
 fn hide(app: &AppHandle, restore_focus: bool) {
+    let previous = close(app);
+    if let (true, Some(previous)) = (restore_focus, previous) {
+        previous.activate();
+    }
+}
+
+/// Sembunyikan jendela dan kembalikan app yang di depan sebelumnya.
+fn close(app: &AppHandle) -> Option<FrontApp> {
     // Diambil sebelum jendela disembunyikan: kehilangan fokus memanggil fungsi ini lagi.
     let previous = app.state::<ClipboardService>().inner.previous.lock().unwrap().take();
     if let Some(win) = app.get_webview_window(WINDOW) {
@@ -306,9 +319,37 @@ fn hide(app: &AppHandle, restore_focus: bool) {
             let _ = win.hide();
         }
     }
-    if let (true, Some(previous)) = (restore_focus, previous) {
-        previous.activate();
+    previous
+}
+
+/// Tunggu sampai `ready` benar. `false` kalau batas waktunya lewat.
+fn wait_until(ready: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + PASTE_WAIT;
+    while !ready() {
+        if Instant::now() > deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
     }
+    true
+}
+
+/// Kembali ke `target` lalu tempel di sana. ⌘V hanya dikirim kalau app itu yang di
+/// depan dan clipboard masih berisi yang dipilih (`count`), supaya tidak ada yang
+/// tertempel di tempat lain.
+fn paste_into(app: &AppHandle, target: FrontApp, access: PasteAccess, count: isize) -> tauri::Result<()> {
+    let released = wait_until(keys_released);
+    let next = target.clone();
+    app.run_on_main_thread(move || next.activate())?;
+    if !released || !wait_until(|| target.is_front()) {
+        return Ok(());
+    }
+    thread::sleep(FOCUS_SETTLE);
+    app.run_on_main_thread(move || {
+        if target.is_front() && SystemPasteboard::general().change_count() == count {
+            send_paste(&target, access);
+        }
+    })
 }
 
 // ---- Perintah Tauri -----------------------------------------------------
@@ -351,7 +392,15 @@ pub fn clipboard_thumbnail(state: tauri::State<'_, ClipboardService>, id: u64) -
     Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(small)))
 }
 
-/// Salin lagi teks atau gambar dari riwayat, tutup jendela, dan kembali ke app sebelumnya.
+/// Return bisa langsung menempel ke app yang tadi di depan? Kalau tidak, hanya menyalin.
+#[tauri::command(async)]
+pub fn clipboard_can_paste(state: tauri::State<'_, ClipboardService>) -> bool {
+    let target = state.inner.previous.lock().unwrap().clone();
+    target.is_some_and(|t| paste_access(Some(&t)) != PasteAccess::Denied)
+}
+
+/// Salin lagi teks atau gambar dari riwayat, tutup jendela, kembali ke app
+/// sebelumnya, dan tempel di sana kalau diizinkan macOS.
 #[tauri::command(async)]
 pub fn clipboard_use(app: AppHandle, state: tauri::State<'_, ClipboardService>, id: u64) -> CmdResult<()> {
     let inner = &state.inner;
@@ -364,14 +413,22 @@ pub fn clipboard_use(app: AppHandle, state: tauri::State<'_, ClipboardService>, 
             Some(image) => pasteboard.write_image(&image.png),
             None => pasteboard.write_text(&clip.text),
         }
+        .then(|| pasteboard.change_count())
     };
-    if !written {
-        return Err(CmdError("Isinya tidak bisa disalin ke clipboard.".into()));
+    let count = written.ok_or_else(|| CmdError("Isinya tidak bisa disalin ke clipboard.".into()))?;
+    let (send, closed) = mpsc::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = send.send(close(&handle));
+    })?;
+    if let Ok(Some(target)) = closed.recv() {
+        match paste_access(Some(&target)) {
+            PasteAccess::Denied => app.run_on_main_thread(move || target.activate())?,
+            access => paste_into(&app, target, access, count)?,
+        }
     }
     inner.history.lock().unwrap().touch(id, now());
     inner.save();
-    let handle = app.clone();
-    app.run_on_main_thread(move || hide(&handle, true))?;
     Ok(())
 }
 

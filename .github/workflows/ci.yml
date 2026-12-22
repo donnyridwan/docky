@@ -58,6 +58,20 @@ jobs:
           kill -0 $pid
           grep -q 'uji salin docky' "$data/clipboard.json" && echo "Clipboard tercatat" || echo "::warning::Salinan uji tidak tercatat"
           ls "$data"/clipboard-images/*.png && echo "Gambar tercatat" || echo "::warning::Gambar uji tidak tercatat"
+          # Return di riwayat menempel ke app sebelumnya. Butuh izin Accessibility
+          # yang biasanya sudah ada di runner, jadi ini juga hanya peringatan.
+          printf 'uji tempel docky' | pbcopy; sleep 2
+          printf 'salinan lain' | pbcopy; sleep 2
+          osascript -e 'tell application "TextEdit"' -e 'activate' -e 'make new document' -e 'end tell' || true
+          sleep 3
+          osascript -e 'tell application "System Events"' \
+            -e 'keystroke "v" using {command down, shift down}' -e 'delay 3' \
+            -e 'key code 125' -e 'delay 1' -e 'key code 36' -e 'delay 3' \
+            -e 'name of first process whose frontmost is true' -e 'end tell' || true
+          pasted=$(osascript -e 'tell application "TextEdit" to get text of front document' || true)
+          echo "Clipboard: $(pbpaste) | TextEdit: $pasted"
+          [ "$pasted" = 'uji tempel docky' ] && echo "Tempel otomatis jalan" || echo "::warning::Tempel otomatis tidak jalan di runner"
+          kill -0 $pid
           kill $pid
       - name: Ukuran app
         run: du -sh target/universal-apple-darwin/release/bundle/macos/Docky.app target/universal-apple-darwin/release/bundle/dmg/*.dmg
